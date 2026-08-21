@@ -162,7 +162,7 @@
       <div class="panel paper-panel">
         <div class="panel-head">
           <h2>Active Trades</h2>
-          <span>50,000 allocation</span>
+          <span id="active-allocation-label">vwap on 50,000 / fib on 50,000 / combined off 50,000</span>
         </div>
         <div class="table-scroll">
           <table>
@@ -238,6 +238,7 @@
           <input id="paper-pnl-date" type="date">
         </label>
         <button id="paper-pnl-today" type="button">Today</button>
+        <button id="paper-pnl-all" type="button">All</button>
       </div>
 
       <div class="paper-summary">
@@ -309,6 +310,8 @@
           <div><span>Next Open</span><strong id="next-open-at">-</strong></div>
           <div><span>Today Holiday</span><strong id="today-holiday">-</strong></div>
           <div><span>Trade Filters</span><strong id="trade-filters">RR &gt; 2 / max 3 SL per stock</strong></div>
+          <div><span>Banned Symbols</span><strong id="banned-symbols">SAREGAMA / COFORGE</strong></div>
+          <div><span>Thesis Config</span><strong id="thesis-config">vwap on 50,000 / fib on 50,000 / combined off 50,000</strong></div>
           <div><span>Stock Selection</span><strong id="stock-selection-source">NSE sector heatmap and constituents</strong></div>
           <div><span>Trade Management</span><strong id="trade-management-source">Upstox websocket for P&L, SL, TP, manual close price</strong></div>
           <div><span>Upstox Stream</span><strong id="upstox-stream">-</strong></div>

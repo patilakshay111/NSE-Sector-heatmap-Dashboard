@@ -4,6 +4,7 @@ const state = {
   theme: document.documentElement.dataset.theme === "dark" ? "dark" : "light",
   paperTradesMode: "today",
   paperTradesDate: null,
+  pnlMode: "today",
   pnlDate: null,
 };
 
@@ -288,6 +289,16 @@ function tradeSideClass(side) {
   return side === "BUY" ? "good" : "bad";
 }
 
+function thesisConfigSummary(config, includeAllocation = false) {
+  const entries = Object.entries(config || {});
+  if (!entries.length) return "-";
+  return entries.map(([key, value]) => {
+    const enabled = value?.enabled ? "on" : "off";
+    const allocation = includeAllocation ? ` ${fmt(value?.allocation, 0)}` : "";
+    return `${key} ${enabled}${allocation}`;
+  }).join(" / ");
+}
+
 function renderPaperTrading(paper) {
   const data = paper || {};
   const ideas = data.ideas || [];
@@ -309,6 +320,7 @@ function renderPaperTrading(paper) {
   q("#p-saved").className = data.persistenceError ? "bad" : "";
   q("#p-idea-count").textContent = data.sessionOpen ? `${ideas.length} ideas` : data.sessionStatus || "Waiting for session";
   q("#p-closed-count").textContent = `${data.closedCount || 0} closed`;
+  q("#active-allocation-label").textContent = thesisConfigSummary(data.thesisConfig, true);
 
   q("#paper-ideas-body").innerHTML = data.persistenceError ? `<tr><td colspan="11" class="empty-state bad">${safe(data.persistenceError)}</td></tr>` : ideas.length ? ideas.map((idea) => `
     <tr class="${idea.ready ? "ready-row" : ""}">
@@ -450,12 +462,19 @@ function reportPnlRows(rows, emptyText, colspan = 8) {
 function syncPnlDateControl(report) {
   const input = q("#paper-pnl-date");
   if (!input || !report?.date) return;
+  if (report.isAll) {
+    input.value = "";
+    state.pnlMode = "all";
+    state.pnlDate = "all";
+    return;
+  }
   if (report.today) {
     input.max = report.today;
   } else {
     input.removeAttribute("max");
   }
   input.value = report.date;
+  state.pnlMode = report.date === report.today ? "today" : "date";
   state.pnlDate = report.date;
 }
 
@@ -475,7 +494,7 @@ function renderPaperReport(report, options = {}) {
   q("#r-win-rate").textContent = Number.isFinite(Number(report.winRate)) ? pct(report.winRate) : "-";
   q("#r-profit-factor").textContent = report.profitFactorLabel || "-";
 
-  const emptySuffix = report.date ? `for ${report.date}` : "for this day";
+  const emptySuffix = report.isAll ? "across all dates" : report.date ? `for ${report.date}` : "for this day";
   q("#stock-pnl-body").innerHTML = reportPnlRows(report.stockRows || [], `No stock P/L ${emptySuffix}.`);
   q("#thesis-pnl-body").innerHTML = reportPnlRows(report.thesisRows || [], `No thesis P/L ${emptySuffix}.`);
   const exitRows = report.exitRows || [];
@@ -502,6 +521,7 @@ function renderSettings(status) {
   const stream = status.price_streaming || {};
   const clock = status.market_clock || {};
   const filters = status.paper_trading?.tradeFilters || {};
+  const thesisConfig = status.paper_trading?.thesisConfig || {};
   source.textContent = status.source_url || "-";
   source.href = status.source_url || "#";
   q("#api-url").textContent = status.api_url || "-";
@@ -512,7 +532,9 @@ function renderSettings(status) {
   q("#next-open-at").textContent = clock.nextOpenAt || "-";
   q("#today-holiday").textContent = clock.isHoliday ? clock.holidayName || "Trading holiday" : "No";
   q("#today-holiday").className = clock.isHoliday ? "warn" : "good";
-  q("#trade-filters").textContent = `RR > ${fmt(filters.minRrExclusive, 2)} / max ${fmt(filters.dailyStockSlLimit, 0)} SL per stock per day`;
+  q("#trade-filters").textContent = `RR > ${fmt(filters.minRrExclusive, 2)} / max ${fmt(filters.dailyStockSlLimit, 0)} SL per stock per day / combined ${fmt(filters.combinedConfirmWindowSeconds, 0)}s / entries until ${filters.entryCutoff || "-"}`;
+  q("#banned-symbols").textContent = (filters.bannedSymbols || status.paper_trading?.bannedSymbols || []).join(" / ") || "-";
+  q("#thesis-config").textContent = thesisConfigSummary(thesisConfig, true);
   q("#upstox-stream").textContent = stream.enabled
     ? `${stream.connected ? "Connected" : "Waiting"} / ${stream.mode || "ltpc"}`
     : "Disabled";
@@ -552,7 +574,7 @@ function renderStatus(status) {
   renderPaperTrading(status.paper_trading || {});
   renderPaperTradesIndex(status.paper_trading || {});
   const liveReport = status.paper_trading?.dailyReport || {};
-  if (!state.pnlDate || state.pnlDate === liveReport.date) {
+  if (state.pnlMode !== "all" && (!state.pnlDate || state.pnlDate === liveReport.date)) {
     renderPaperReport(liveReport);
   }
   renderSettings(status);
@@ -596,6 +618,7 @@ q("#refresh-btn").addEventListener("click", () => command("/api/refresh").catch(
 }));
 q("#paper-pnl-date").addEventListener("change", (event) => {
   const selectedDate = event.target.value;
+  state.pnlMode = "date";
   state.pnlDate = selectedDate;
   loadPaperReport(selectedDate).catch((err) => {
     q("#status-line").textContent = err.message;
@@ -603,6 +626,7 @@ q("#paper-pnl-date").addEventListener("change", (event) => {
 });
 q("#paper-pnl-today").addEventListener("click", () => {
   const today = state.status?.paper_trading?.dailyReport?.date || "";
+  state.pnlMode = "today";
   state.pnlDate = today || null;
   if (today) {
     renderPaperReport(state.status.paper_trading.dailyReport);
@@ -611,6 +635,13 @@ q("#paper-pnl-today").addEventListener("click", () => {
       q("#status-line").textContent = err.message;
     });
   }
+});
+q("#paper-pnl-all").addEventListener("click", () => {
+  state.pnlMode = "all";
+  state.pnlDate = "all";
+  loadPaperReport("all").catch((err) => {
+    q("#status-line").textContent = err.message;
+  });
 });
 q("#paper-trades-today").addEventListener("click", () => {
   state.paperTradesMode = "today";

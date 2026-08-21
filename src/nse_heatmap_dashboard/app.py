@@ -24,6 +24,34 @@ PAPER_STATE_PATH = DATA_ROOT / "paper_trading_state.json"
 UPSTOX_INSTRUMENT_CACHE_PATH = DATA_ROOT / "upstox_instrument_cache.json"
 UPSTOX_TOKEN_FILE = Path(os.getenv("UPSTOX_TOKEN_FILE", str(RUN_ROOT / "upstox-token.json")))
 
+
+def _env_flag(name: str, default: bool) -> bool:
+    text = os.getenv(name, "").strip().lower()
+    if not text:
+        return default
+    return text not in {"0", "false", "no", "off"}
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, "") or default)
+    except ValueError:
+        return default
+
+
+def _clean_symbol_set(values: Any) -> set[str]:
+    if isinstance(values, str):
+        raw_values = values.replace(";", ",").split(",")
+    elif isinstance(values, (list, tuple, set)):
+        raw_values = values
+    else:
+        raw_values = []
+    return {
+        str(value or "").strip().upper()
+        for value in raw_values
+        if str(value or "").strip()
+    }
+
 NSE_HOME = "https://www.nseindia.com"
 NSE_HEATMAP_URL = f"{NSE_HOME}/market-data/live-market-indices/heatmap"
 NSE_LIVE_EQUITY_URL = f"{NSE_HOME}/market-data/live-equity-market?symbol=NIFTY%2050"
@@ -38,10 +66,38 @@ SECTOR_PICK_COUNT = 2
 STOCKS_PER_SECTOR = 5
 PAPER_INITIAL_CAPITAL = 1_000_000.0
 PAPER_TRADE_ALLOCATION = 50_000.0
+PAPER_COMBINED_TRADE_ALLOCATION = _env_float("PAPER_COMBINED_TRADE_ALLOCATION", PAPER_TRADE_ALLOCATION)
+COMBINED_CONFIRM_WINDOW_SECONDS = _env_float("PAPER_COMBINED_CONFIRM_WINDOW_SECONDS", 5.0)
+THESIS_VWAP_KEY = "vwap"
+THESIS_FIB_KEY = "fib"
+THESIS_COMBINED_KEY = "combined"
+THESIS_VWAP = "VWAP M5 Retest"
+THESIS_FIB = "Fib Retracement Confirm"
+THESIS_COMBINED = "Combined"
+THESIS_DEFAULTS = {
+    THESIS_VWAP_KEY: {
+        "label": THESIS_VWAP,
+        "enabled": _env_flag("PAPER_THESIS_VWAP_ENABLED", True),
+        "allocation": PAPER_TRADE_ALLOCATION,
+    },
+    THESIS_FIB_KEY: {
+        "label": THESIS_FIB,
+        "enabled": _env_flag("PAPER_THESIS_FIB_ENABLED", True),
+        "allocation": PAPER_TRADE_ALLOCATION,
+    },
+    THESIS_COMBINED_KEY: {
+        "label": THESIS_COMBINED,
+        "enabled": _env_flag("PAPER_THESIS_COMBINED_ENABLED", False),
+        "allocation": PAPER_COMBINED_TRADE_ALLOCATION,
+    },
+}
+PAPER_BANNED_SYMBOLS = {"SAREGAMA", "COFORGE"} | _clean_symbol_set(os.getenv("PAPER_BANNED_SYMBOLS", ""))
 M5_SECONDS = 300
 VWAP_RETEST_TOLERANCE = 0.003
 PAPER_START_HOUR = 9
 PAPER_START_MINUTE = 20
+PAPER_ENTRY_CUTOFF_HOUR = 15
+PAPER_ENTRY_CUTOFF_MINUTE = 0
 PAPER_MIN_RR = float(os.getenv("PAPER_MIN_RR", "2") or "2")
 DAILY_STOCK_SL_LIMIT = int(os.getenv("DAILY_STOCK_SL_LIMIT", "3") or "3")
 MARKET_OPEN_TIME = dt.time(9, 15)
@@ -280,6 +336,18 @@ def _risk_reward(side: str, entry: float, stop_loss: float, target: float) -> fl
     return reward / risk
 
 
+def _trade_r_multiple(side: str, entry: float, stop_loss: float, price: float) -> float | None:
+    if side == "BUY":
+        risk_per_share = entry - stop_loss
+        pnl_per_share = price - entry
+    else:
+        risk_per_share = stop_loss - entry
+        pnl_per_share = entry - price
+    if risk_per_share <= 0:
+        return None
+    return pnl_per_share / risk_per_share
+
+
 def _trade_pnl(side: str, entry: float, price: float, quantity: int) -> float:
     if side == "BUY":
         return (price - entry) * quantity
@@ -290,11 +358,14 @@ class PaperTradingEngine:
     def __init__(self) -> None:
         self.initial_capital = PAPER_INITIAL_CAPITAL
         self.trade_allocation = PAPER_TRADE_ALLOCATION
+        self.thesis_config = self._default_thesis_config()
+        self.banned_symbols = set(PAPER_BANNED_SYMBOLS)
         self.realized_pnl = 0.0
         self.candles: dict[str, list[dict[str, Any]]] = {}
         self.active_trades: dict[str, dict[str, Any]] = {}
         self.closed_trades: list[dict[str, Any]] = []
         self.fib_watch: dict[str, dict[str, Any]] = {}
+        self.signal_history: dict[str, dict[str, Any]] = {}
         self.intraday_state_date = _today_key()
         self.next_trade_id = 1
         self.last_ideas: list[dict[str, Any]] = []
@@ -316,8 +387,8 @@ class PaperTradingEngine:
         for stock in stocks:
             self._update_candle(stock, now)
         self._mark_active_trades(stocks)
-        ideas = self._build_ideas(stocks)
-        self._activate_ready_ideas(ideas)
+        ideas = self._build_ideas(stocks, now)
+        self._activate_ready_ideas(ideas, now)
         self._mark_active_trades(stocks)
         self.last_ideas = ideas
         self._persist()
@@ -337,6 +408,9 @@ class PaperTradingEngine:
         return {
             "initialCapital": self.initial_capital,
             "allocationPerTrade": self.trade_allocation,
+            "combinedAllocationPerTrade": self._thesis_allocation(THESIS_COMBINED),
+            "thesisConfig": self.thesis_config,
+            "bannedSymbols": sorted(self.banned_symbols),
             "availableCapital": self.initial_capital + self.realized_pnl - active_allocated,
             "allocatedCapital": active_allocated,
             "realizedPnl": self.realized_pnl,
@@ -354,10 +428,15 @@ class PaperTradingEngine:
             "tradeFilters": {
                 "minRrExclusive": PAPER_MIN_RR,
                 "dailyStockSlLimit": DAILY_STOCK_SL_LIMIT,
+                "combinedConfirmWindowSeconds": COMBINED_CONFIRM_WINDOW_SECONDS,
+                "bannedSymbols": sorted(self.banned_symbols),
+                "entryCutoff": f"{PAPER_ENTRY_CUTOFF_HOUR:02d}:{PAPER_ENTRY_CUTOFF_MINUTE:02d}",
             },
             "ideaCount": len(self.last_ideas),
             "sessionOpen": self.market_open and self._session_is_open(),
             "sessionStart": f"{PAPER_START_HOUR:02d}:{PAPER_START_MINUTE:02d}",
+            "entryCutoff": f"{PAPER_ENTRY_CUTOFF_HOUR:02d}:{PAPER_ENTRY_CUTOFF_MINUTE:02d}",
+            "entriesAllowed": self._entries_allowed(),
             "sessionStatus": self._session_status(),
             "lastSavedAt": self.last_saved_at,
             "persistencePath": str(PAPER_STATE_PATH),
@@ -378,21 +457,27 @@ class PaperTradingEngine:
         )
 
     def daily_report(self, date_key: str | None = None, active: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        all_dates = str(date_key or "").strip().lower() == "all"
         day_key = _valid_date_key(date_key) or _today_key()
         active_trades = list(self.active_trades.values()) if active is None else active
-        closed_today = [
-            trade for trade in self.closed_trades
-            if _trade_date_key(trade, "exitTime", "closedAt") == day_key
-        ]
-        active_for_day = active_trades if day_key == _today_key() else [
-            trade for trade in active_trades
-            if _trade_date_key(trade, "entryTime", "openedAt") == day_key
-        ]
+        if all_dates:
+            closed_today = list(self.closed_trades)
+            active_for_day = active_trades
+        else:
+            closed_today = [
+                trade for trade in self.closed_trades
+                if _trade_date_key(trade, "exitTime", "closedAt") == day_key
+            ]
+            active_for_day = active_trades if day_key == _today_key() else [
+                trade for trade in active_trades
+                if _trade_date_key(trade, "entryTime", "openedAt") == day_key
+            ]
         closed_stats = self._closed_stats(closed_today)
         open_pnl = sum(_to_float(trade.get("unrealizedPnl")) or 0 for trade in active_for_day)
         realized_pnl = closed_stats["pnl"]
         return {
-            "date": day_key,
+            "date": "All" if all_dates else day_key,
+            "isAll": all_dates,
             "today": _today_key(),
             "realizedPnl": _round_price(realized_pnl),
             "unrealizedPnl": _round_price(open_pnl),
@@ -400,7 +485,7 @@ class PaperTradingEngine:
             "closedTrades": len(closed_today),
             "openTrades": len(active_for_day),
             "totalTrades": len(closed_today) + len(active_for_day),
-            "slTrades": self._daily_sl_count(day_key),
+            "slTrades": self._all_sl_count() if all_dates else self._daily_sl_count(day_key),
             "dailyStockSlLimit": DAILY_STOCK_SL_LIMIT,
             "winningTrades": closed_stats["wins"],
             "losingTrades": closed_stats["losses"],
@@ -506,6 +591,12 @@ class PaperTradingEngine:
             and str(trade.get("exitReason") or trade.get("status") or "").upper() == "SL"
         ])
 
+    def _all_sl_count(self) -> int:
+        return len([
+            trade for trade in self.closed_trades
+            if str(trade.get("exitReason") or trade.get("status") or "").upper() == "SL"
+        ])
+
     def _daily_stock_sl_count(self, symbol: str, day_key: str | None = None) -> int:
         day = _valid_date_key(day_key) or _today_key()
         clean_symbol = str(symbol or "").strip().upper()
@@ -518,6 +609,39 @@ class PaperTradingEngine:
             and str(trade.get("exitReason") or trade.get("status") or "").upper() == "SL"
         ])
 
+    @staticmethod
+    def _default_thesis_config() -> dict[str, dict[str, Any]]:
+        return {
+            key: {
+                "label": str(config["label"]),
+                "enabled": bool(config["enabled"]),
+                "allocation": float(config["allocation"]),
+            }
+            for key, config in THESIS_DEFAULTS.items()
+        }
+
+    def _normalize_thesis_config(self, payload: Any) -> dict[str, dict[str, Any]]:
+        # Saved paper-trading state is historical trade data. Runtime thesis
+        # switches and allocation sizes are controlled by constants/env above.
+        return self._default_thesis_config()
+
+    @staticmethod
+    def _thesis_key(thesis: str) -> str:
+        if thesis == THESIS_VWAP:
+            return THESIS_VWAP_KEY
+        if thesis == THESIS_FIB:
+            return THESIS_FIB_KEY
+        if thesis == THESIS_COMBINED:
+            return THESIS_COMBINED_KEY
+        return str(thesis or "").strip().lower()
+
+    def _thesis_enabled(self, thesis: str) -> bool:
+        return bool(self.thesis_config.get(self._thesis_key(thesis), {}).get("enabled"))
+
+    def _thesis_allocation(self, thesis: str) -> float:
+        allocation = _to_float(self.thesis_config.get(self._thesis_key(thesis), {}).get("allocation"))
+        return allocation if allocation and allocation > 0 else self.trade_allocation
+
     def _load(self) -> None:
         if not PAPER_STATE_PATH.exists():
             return
@@ -525,16 +649,23 @@ class PaperTradingEngine:
             payload = json.loads(PAPER_STATE_PATH.read_text(encoding="utf-8"))
             self.initial_capital = _to_float(payload.get("initialCapital")) or PAPER_INITIAL_CAPITAL
             self.trade_allocation = _to_float(payload.get("allocationPerTrade")) or PAPER_TRADE_ALLOCATION
+            self.thesis_config = self._normalize_thesis_config(payload.get("thesisConfig"))
+            self.banned_symbols = set(PAPER_BANNED_SYMBOLS) | _clean_symbol_set(payload.get("bannedSymbols"))
             self.realized_pnl = _to_float(payload.get("realizedPnl")) or 0.0
             self.candles = payload.get("candles") if isinstance(payload.get("candles"), dict) else {}
             self.fib_watch = payload.get("fibWatch") if isinstance(payload.get("fibWatch"), dict) else {}
+            self.signal_history = payload.get("signalHistory") if isinstance(payload.get("signalHistory"), dict) else {}
             self.intraday_state_date = _valid_date_key(payload.get("intradayStateDate")) or _today_key()
             self._prune_intraday_state()
             open_trades = payload.get("openTrades") or payload.get("activeTrades")
             self.active_trades = open_trades if isinstance(open_trades, dict) else {}
             self.closed_trades = payload.get("closedTrades") if isinstance(payload.get("closedTrades"), list) else []
             self._normalize_loaded_trades()
-            self.last_ideas = payload.get("ideas") if isinstance(payload.get("ideas"), list) else []
+            saved_ideas = payload.get("ideas") if isinstance(payload.get("ideas"), list) else []
+            self.last_ideas = [
+                idea for idea in saved_ideas
+                if self._thesis_enabled(str(idea.get("thesis") or ""))
+            ]
             self.next_trade_id = int(payload.get("nextTradeId") or self._next_trade_id_from_history())
             self.last_saved_at = payload.get("lastSavedAt") or payload.get("savedAt")
             self.persistence_error = None
@@ -547,11 +678,15 @@ class PaperTradingEngine:
             "savedAt": _now_label(),
             "initialCapital": self.initial_capital,
             "allocationPerTrade": self.trade_allocation,
+            "combinedAllocationPerTrade": self._thesis_allocation(THESIS_COMBINED),
+            "thesisConfig": self.thesis_config,
+            "bannedSymbols": sorted(self.banned_symbols),
             "realizedPnl": self.realized_pnl,
             "nextTradeId": self.next_trade_id,
             "intradayStateDate": self.intraday_state_date,
             "candles": self.candles,
             "fibWatch": self.fib_watch,
+            "signalHistory": self.signal_history,
             "openTrades": self.active_trades,
             "activeTrades": self.active_trades,
             "closedTrades": self.closed_trades,
@@ -574,6 +709,7 @@ class PaperTradingEngine:
             return
         self.candles = {}
         self.fib_watch = {}
+        self.signal_history = {}
         self.last_ideas = []
         self.intraday_state_date = today
 
@@ -584,6 +720,11 @@ class PaperTradingEngine:
             key: watch
             for key, watch in self.fib_watch.items()
             if self._fib_watch_is_today(watch, today)
+        }
+        self.signal_history = {
+            key: signal
+            for key, signal in self.signal_history.items()
+            if self._signal_is_today(signal, today)
         }
         self.candles = {
             symbol: today_candles
@@ -602,6 +743,18 @@ class PaperTradingEngine:
             return watch_date == today
         seen_at = str(watch.get("seenAt") or "")
         return len(seen_at) >= 10 and seen_at[:10] == today
+
+    @staticmethod
+    def _signal_is_today(signal: dict[str, Any], today: str) -> bool:
+        if not isinstance(signal, dict):
+            return False
+        signal_date = _valid_date_key(signal.get("date"))
+        if signal_date:
+            return signal_date == today
+        confirmed_at = _to_float(signal.get("confirmedAt"))
+        if confirmed_at is None:
+            return False
+        return time.strftime("%Y-%m-%d", time.localtime(confirmed_at)) == today
 
     @staticmethod
     def _candle_is_today(candle: dict[str, Any], today: str) -> bool:
@@ -640,20 +793,29 @@ class PaperTradingEngine:
             return True
         return local_time.tm_hour == PAPER_START_HOUR and local_time.tm_min >= PAPER_START_MINUTE
 
+    @staticmethod
+    def _entries_allowed(now: float | None = None) -> bool:
+        local_time = time.localtime(now or time.time())
+        if local_time.tm_hour < PAPER_ENTRY_CUTOFF_HOUR:
+            return True
+        return local_time.tm_hour == PAPER_ENTRY_CUTOFF_HOUR and local_time.tm_min < PAPER_ENTRY_CUTOFF_MINUTE
+
     def _session_status(self) -> str:
         if not self.market_open:
             return "Market closed; paper entries paused"
+        if self._session_is_open() and not self._entries_allowed():
+            return f"Managing active trades; new entries stopped after {PAPER_ENTRY_CUTOFF_HOUR:02d}:{PAPER_ENTRY_CUTOFF_MINUTE:02d}"
         if self._session_is_open():
             return "Paper engine active"
         return f"Waiting until {PAPER_START_HOUR:02d}:{PAPER_START_MINUTE:02d} to start paper trading"
 
-    @staticmethod
-    def _selected_stocks(stock_groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _selected_stocks(self, stock_groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
         stocks = []
         for group in stock_groups:
             for stock in group.get("stocks") or []:
                 merged = {**stock, "sector": group.get("sector") or stock.get("sector"), "direction": group.get("direction") or stock.get("direction")}
-                if merged.get("symbol") and _to_float(merged.get("current")) is not None:
+                symbol = str(merged.get("symbol") or "").strip().upper()
+                if symbol and symbol not in self.banned_symbols and _to_float(merged.get("current")) is not None:
                     stocks.append(merged)
         return stocks
 
@@ -688,12 +850,24 @@ class PaperTradingEngine:
         candles = self.candles.get(symbol) or []
         return candles[-1] if candles else None
 
-    def _build_ideas(self, stocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _build_ideas(self, stocks: list[dict[str, Any]], now: float | None = None) -> list[dict[str, Any]]:
+        signal_time = now or time.time()
         ideas = []
         for stock in stocks:
             side = "BUY" if stock.get("direction") == "gain" else "SHORT"
-            ideas.append(self._vwap_idea(stock, side))
-            ideas.append(self._fib_idea(stock, side))
+            vwap_idea = self._vwap_idea(stock, side)
+            fib_idea = self._fib_idea(stock, side)
+            for idea in (vwap_idea, fib_idea):
+                if idea:
+                    self._sync_signal_history(idea, signal_time)
+                    ideas.append(idea)
+            combined_idea = (
+                self._combined_idea(stock, side, vwap_idea, fib_idea, signal_time)
+                if self._thesis_enabled(THESIS_COMBINED)
+                else None
+            )
+            if combined_idea:
+                ideas.append(combined_idea)
         return [idea for idea in ideas if idea]
 
     def _vwap_idea(self, stock: dict[str, Any], side: str) -> dict[str, Any] | None:
@@ -710,7 +884,7 @@ class PaperTradingEngine:
         return self._idea(
             stock,
             side,
-            "VWAP M5 Retest",
+            THESIS_VWAP,
             "Price retraces to VWAP, then a 5-minute confirmation candle triggers the trade.",
             entry,
             stop_loss,
@@ -752,7 +926,7 @@ class PaperTradingEngine:
         return self._idea(
             stock,
             side,
-            "Fib Retracement Confirm",
+            THESIS_FIB,
             "Price enters the 38.2-61.8% intraday retracement zone, then the next 5-minute candle confirms.",
             entry,
             stop_loss,
@@ -761,6 +935,92 @@ class PaperTradingEngine:
             status,
             candle,
             {"zoneLow": zone_low, "zoneHigh": zone_high},
+        )
+
+    @staticmethod
+    def _signal_key(symbol: str, side: str, thesis: str) -> str:
+        return f"{str(symbol or '').strip().upper()}|{side}|{thesis}"
+
+    def _sync_signal_history(self, idea: dict[str, Any], now: float) -> None:
+        key = self._signal_key(idea["symbol"], idea["side"], idea["thesis"])
+        signal = self.signal_history.get(key)
+        if idea.get("signalTradeReady"):
+            if not signal or not signal.get("active"):
+                self.signal_history[key] = {
+                    "confirmedAt": now,
+                    "confirmedAtLabel": _now_label(),
+                    "date": _today_key(),
+                    "active": True,
+                }
+            else:
+                signal["lastSeenAt"] = now
+                signal["active"] = True
+            return
+        if signal:
+            signal["active"] = False
+            signal["lastSeenAt"] = now
+
+    def _combined_signal_match(self, symbol: str, side: str, now: float) -> dict[str, Any] | None:
+        vwap = self.signal_history.get(self._signal_key(symbol, side, THESIS_VWAP)) or {}
+        fib = self.signal_history.get(self._signal_key(symbol, side, THESIS_FIB)) or {}
+        vwap_at = _to_float(vwap.get("confirmedAt"))
+        fib_at = _to_float(fib.get("confirmedAt"))
+        if vwap_at is None or fib_at is None:
+            return None
+        diff = abs(vwap_at - fib_at)
+        latest = max(vwap_at, fib_at)
+        if diff > COMBINED_CONFIRM_WINDOW_SECONDS or now - latest > COMBINED_CONFIRM_WINDOW_SECONDS:
+            return None
+        return {
+            "vwapConfirmedAt": vwap.get("confirmedAtLabel") or time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(vwap_at)),
+            "fibConfirmedAt": fib.get("confirmedAtLabel") or time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(fib_at)),
+            "diffSeconds": round(diff, 2),
+        }
+
+    def _combined_idea(
+        self,
+        stock: dict[str, Any],
+        side: str,
+        vwap_idea: dict[str, Any] | None,
+        fib_idea: dict[str, Any] | None,
+        now: float,
+    ) -> dict[str, Any] | None:
+        price = _to_float(stock.get("current"))
+        day_high = _to_float(stock.get("high"))
+        day_low = _to_float(stock.get("low"))
+        candle = self._latest_candle(stock["symbol"])
+        if price is None or day_high is None or day_low is None or day_high <= day_low or not candle:
+            return None
+        match = self._combined_signal_match(stock["symbol"], side, now)
+        entry, stop_loss, target = self._levels(side, price, day_low, day_high, candle)
+        status = f"Waiting for VWAP and Fib confirmations within {COMBINED_CONFIRM_WINDOW_SECONDS:g} seconds"
+        if match:
+            status = (
+                "Ready: VWAP and Fib confirmed within "
+                f"{COMBINED_CONFIRM_WINDOW_SECONDS:g}s"
+            )
+        elif vwap_idea and vwap_idea.get("signalTradeReady"):
+            status = f"VWAP confirmed; waiting for Fib within {COMBINED_CONFIRM_WINDOW_SECONDS:g} seconds"
+        elif fib_idea and fib_idea.get("signalTradeReady"):
+            status = f"Fib confirmed; waiting for VWAP within {COMBINED_CONFIRM_WINDOW_SECONDS:g} seconds"
+        return self._idea(
+            stock,
+            side,
+            THESIS_COMBINED,
+            "Trade only when VWAP retest and Fib retracement confirmations occur within the configured window.",
+            entry,
+            stop_loss,
+            target,
+            bool(match),
+            status,
+            candle,
+            {
+                "combinedWindowSeconds": COMBINED_CONFIRM_WINDOW_SECONDS,
+                "vwapConfirmedAt": match.get("vwapConfirmedAt") if match else None,
+                "fibConfirmedAt": match.get("fibConfirmedAt") if match else None,
+                "confirmDiffSeconds": match.get("diffSeconds") if match else None,
+            },
+            allocation=self._thesis_allocation(THESIS_COMBINED),
         )
 
     def _idea(
@@ -776,17 +1036,22 @@ class PaperTradingEngine:
         status: str,
         candle: dict[str, Any],
         extra: dict[str, Any] | None = None,
+        allocation: float | None = None,
     ) -> dict[str, Any]:
-        quantity = max(1, int(self.trade_allocation // entry)) if entry > 0 else 0
+        trade_allocation = allocation if allocation and allocation > 0 else self._thesis_allocation(thesis)
+        quantity = max(1, int(trade_allocation // entry)) if entry > 0 else 0
         rr = _risk_reward(side, entry, stop_loss, target)
         loss_if_sl = abs(_trade_pnl(side, entry, stop_loss, quantity))
         profit_if_tp = max(0.0, _trade_pnl(side, entry, target, quantity))
         active_key = self._trade_key(stock["symbol"], thesis)
+        thesis_enabled = self._thesis_enabled(thesis)
         rr_ok = rr is not None and rr > PAPER_MIN_RR
         stock_sl_count = self._daily_stock_sl_count(stock["symbol"])
         stock_sl_blocked = stock_sl_count >= DAILY_STOCK_SL_LIMIT
         if active_key in self.active_trades:
             idea_status = "Already active"
+        elif ready and not thesis_enabled:
+            idea_status = "Signal ready; thesis disabled"
         elif stock_sl_blocked:
             idea_status = f"Blocked: {stock_sl_count} SL hit today for {stock['symbol']}"
         elif not rr_ok:
@@ -806,9 +1071,12 @@ class PaperTradingEngine:
             "rr": round(rr, 2) if rr is not None else None,
             "lossIfSl": _round_price(loss_if_sl),
             "profitIfTp": _round_price(profit_if_tp),
-            "allocation": self.trade_allocation,
+            "allocation": trade_allocation,
             "quantity": quantity,
-            "ready": bool(ready and rr_ok and not stock_sl_blocked and quantity > 0 and active_key not in self.active_trades),
+            "confirmed": bool(ready),
+            "thesisEnabled": thesis_enabled,
+            "signalTradeReady": bool(ready and rr_ok and not stock_sl_blocked and quantity > 0),
+            "ready": bool(ready and thesis_enabled and rr_ok and not stock_sl_blocked and quantity > 0 and active_key not in self.active_trades),
             "status": idea_status,
             "minRr": PAPER_MIN_RR,
             "rrAllowed": rr_ok,
@@ -857,11 +1125,16 @@ class PaperTradingEngine:
     def _price_invalidates_fib(side: str, price: float, day_low: float, day_high: float) -> bool:
         return price < day_low if side == "BUY" else price > day_high
 
-    def _activate_ready_ideas(self, ideas: list[dict[str, Any]]) -> None:
+    def _activate_ready_ideas(self, ideas: list[dict[str, Any]], now: float | None = None) -> None:
         for idea in ideas:
             if not idea.get("ready"):
                 continue
-            if self.snapshot()["availableCapital"] < self.trade_allocation:
+            if not self._entries_allowed(now):
+                idea["ready"] = False
+                idea["status"] = f"Ready but new entries stopped after {PAPER_ENTRY_CUTOFF_HOUR:02d}:{PAPER_ENTRY_CUTOFF_MINUTE:02d}"
+                continue
+            allocation = _to_float(idea.get("allocation")) or self._thesis_allocation(str(idea.get("thesis") or ""))
+            if self.snapshot()["availableCapital"] < allocation:
                 idea["ready"] = False
                 idea["status"] = "Ready but capital is fully allocated"
                 continue
@@ -911,7 +1184,7 @@ class PaperTradingEngine:
             "stopLoss": idea["stopLoss"],
             "target": idea["target"],
             "quantity": idea["quantity"],
-            "allocation": self.trade_allocation,
+            "allocation": idea.get("allocation") or self._thesis_allocation(idea["thesis"]),
             "currentPrice": idea["currentPrice"],
             "rr": idea["rr"],
             "lossIfSl": idea["lossIfSl"],
@@ -944,10 +1217,15 @@ class PaperTradingEngine:
         price: float,
         tick: dict[str, Any] | None = None,
     ) -> None:
+        entry = _to_float(trade.get("entry"))
+        stop_loss = _to_float(trade.get("stopLoss"))
+        target = _to_float(trade.get("target"))
+        if entry is None or stop_loss is None or target is None:
+            return
         trade["currentPrice"] = _round_price(price)
-        trade["unrealizedPnl"] = _round_price(_trade_pnl(trade["side"], trade["entry"], price, trade["quantity"]))
-        rr = _risk_reward(trade["side"], price, trade["stopLoss"], trade["target"])
-        trade["currentRr"] = round(rr, 2) if rr is not None else None
+        trade["unrealizedPnl"] = _round_price(_trade_pnl(trade["side"], entry, price, trade["quantity"]))
+        r_multiple = _trade_r_multiple(trade["side"], entry, stop_loss, price)
+        trade["currentRr"] = round(r_multiple, 2) if r_multiple is not None else None
         if tick:
             trade["lastPriceSource"] = tick.get("dataSource") or "Upstox websocket"
             trade["lastTickAt"] = tick.get("tickTime") or _now_label()
@@ -955,15 +1233,15 @@ class PaperTradingEngine:
         exit_reason = None
         exit_price = None
         if trade["side"] == "BUY":
-            if price <= trade["stopLoss"]:
-                exit_reason, exit_price = "SL", trade["stopLoss"]
-            elif price >= trade["target"]:
-                exit_reason, exit_price = "TP", trade["target"]
+            if price <= stop_loss:
+                exit_reason, exit_price = "SL", stop_loss
+            elif price >= target:
+                exit_reason, exit_price = "TP", target
         else:
-            if price >= trade["stopLoss"]:
-                exit_reason, exit_price = "SL", trade["stopLoss"]
-            elif price <= trade["target"]:
-                exit_reason, exit_price = "TP", trade["target"]
+            if price >= stop_loss:
+                exit_reason, exit_price = "SL", stop_loss
+            elif price <= target:
+                exit_reason, exit_price = "TP", target
         if exit_reason:
             self._close_trade(key, trade, exit_reason, exit_price)
 
@@ -1632,6 +1910,10 @@ class NSEStreamer:
             with self.paper_lock:
                 paper_trading = self.paper_engine.update(stock_groups, market_open=bool(market_clock.get("shouldStream")))
                 active_targets = self.paper_engine.active_mark_targets()
+                fallback_ticks = self._fetch_active_trade_quote_ticks(active_targets, stock_groups)
+                if fallback_ticks:
+                    paper_trading = self.paper_engine.mark_stream_prices(fallback_ticks)
+                    active_targets = self.paper_engine.active_mark_targets()
             if market_clock.get("shouldStream"):
                 self.price_streamer.update_targets(active_targets)
             else:
@@ -1654,6 +1936,44 @@ class NSEStreamer:
             with self.lock:
                 self.state.last_error = str(exc)
                 self.state.market_clock = market_clock
+
+    def _fetch_active_trade_quote_ticks(
+        self,
+        active_targets: dict[str, str],
+        stock_groups: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        selected_symbols = {
+            str(stock.get("symbol") or "").strip().upper()
+            for group in stock_groups
+            for stock in group.get("stocks") or []
+            if str(stock.get("symbol") or "").strip()
+        }
+        missing_symbols = sorted(
+            symbol
+            for symbol in active_targets
+            if symbol and symbol not in selected_symbols
+        )
+        ticks = []
+        for symbol in missing_symbols:
+            try:
+                quote = self.client.fetch_quote_equity(symbol)
+            except Exception:
+                continue
+            row = _stock_row({"symbol": symbol}, active_targets.get(symbol) or "", "", quote)
+            price = _to_float(row.get("current"))
+            if price is None:
+                continue
+            ticks.append(
+                {
+                    "symbol": symbol,
+                    "current": price,
+                    "tickTime": _now_label(),
+                    "instrumentKey": None,
+                    "dataSource": "NSE quote-equity fallback",
+                    "priceIsMock": False,
+                }
+            )
+        return ticks
 
     def _set_market_clock(self, clock: dict[str, Any]) -> None:
         with self.paper_lock:

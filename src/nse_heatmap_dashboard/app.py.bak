@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import datetime as dt
 from http import cookiejar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import socket
 import ssl
@@ -17,7 +19,38 @@ import webbrowser
 ROOT = Path(__file__).resolve().parents[2]
 STATIC_ROOT = Path(__file__).resolve().parent / "static"
 DATA_ROOT = ROOT / "data"
+RUN_ROOT = ROOT / ".run"
 PAPER_STATE_PATH = DATA_ROOT / "paper_trading_state.json"
+UPSTOX_INSTRUMENT_CACHE_PATH = DATA_ROOT / "upstox_instrument_cache.json"
+UPSTOX_TOKEN_FILE = Path(os.getenv("UPSTOX_TOKEN_FILE", str(RUN_ROOT / "upstox-token.json")))
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    text = os.getenv(name, "").strip().lower()
+    if not text:
+        return default
+    return text not in {"0", "false", "no", "off"}
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, "") or default)
+    except ValueError:
+        return default
+
+
+def _clean_symbol_set(values: Any) -> set[str]:
+    if isinstance(values, str):
+        raw_values = values.replace(";", ",").split(",")
+    elif isinstance(values, (list, tuple, set)):
+        raw_values = values
+    else:
+        raw_values = []
+    return {
+        str(value or "").strip().upper()
+        for value in raw_values
+        if str(value or "").strip()
+    }
 
 NSE_HOME = "https://www.nseindia.com"
 NSE_HEATMAP_URL = f"{NSE_HOME}/market-data/live-market-indices/heatmap"
@@ -25,15 +58,56 @@ NSE_LIVE_EQUITY_URL = f"{NSE_HOME}/market-data/live-equity-market?symbol=NIFTY%2
 NSE_ALL_INDICES_API = f"{NSE_HOME}/api/allIndices"
 NSE_STOCK_INDICES_API = f"{NSE_HOME}/api/NextApi/apiClient/marketWatchApi?functionName=getIndicesData"
 NSE_QUOTE_EQUITY_API = f"{NSE_HOME}/api/quote-equity"
-POLL_SECONDS = 30
+NSE_MARKET_STATUS_API = f"{NSE_HOME}/api/marketStatus"
+NSE_HOLIDAY_API = f"{NSE_HOME}/api/holiday-master?type=trading"
+POLL_SECONDS = 1
+IDLE_POLL_SECONDS = 300
 SECTOR_PICK_COUNT = 2
 STOCKS_PER_SECTOR = 5
 PAPER_INITIAL_CAPITAL = 1_000_000.0
 PAPER_TRADE_ALLOCATION = 50_000.0
+PAPER_COMBINED_TRADE_ALLOCATION = _env_float("PAPER_COMBINED_TRADE_ALLOCATION", 200_000.0)
+COMBINED_CONFIRM_WINDOW_SECONDS = _env_float("PAPER_COMBINED_CONFIRM_WINDOW_SECONDS", 5.0)
+THESIS_VWAP_KEY = "vwap"
+THESIS_FIB_KEY = "fib"
+THESIS_COMBINED_KEY = "combined"
+THESIS_VWAP = "VWAP M5 Retest"
+THESIS_FIB = "Fib Retracement Confirm"
+THESIS_COMBINED = "Combined"
+THESIS_DEFAULTS = {
+    THESIS_VWAP_KEY: {
+        "label": THESIS_VWAP,
+        "enabled": _env_flag("PAPER_THESIS_VWAP_ENABLED", False),
+        "allocation": PAPER_TRADE_ALLOCATION,
+    },
+    THESIS_FIB_KEY: {
+        "label": THESIS_FIB,
+        "enabled": _env_flag("PAPER_THESIS_FIB_ENABLED", False),
+        "allocation": PAPER_TRADE_ALLOCATION,
+    },
+    THESIS_COMBINED_KEY: {
+        "label": THESIS_COMBINED,
+        "enabled": _env_flag("PAPER_THESIS_COMBINED_ENABLED", True),
+        "allocation": PAPER_COMBINED_TRADE_ALLOCATION,
+    },
+}
+PAPER_BANNED_SYMBOLS = {"SAREGAMA", "COFORGE"} | _clean_symbol_set(os.getenv("PAPER_BANNED_SYMBOLS", ""))
 M5_SECONDS = 300
 VWAP_RETEST_TOLERANCE = 0.003
 PAPER_START_HOUR = 9
 PAPER_START_MINUTE = 20
+PAPER_ENTRY_CUTOFF_HOUR = 15
+PAPER_ENTRY_CUTOFF_MINUTE = 0
+PAPER_MIN_RR = float(os.getenv("PAPER_MIN_RR", "2") or "2")
+DAILY_STOCK_SL_LIMIT = int(os.getenv("DAILY_STOCK_SL_LIMIT", "3") or "3")
+MARKET_OPEN_TIME = dt.time(9, 15)
+MARKET_CLOSE_TIME = dt.time(15, 31)
+UPSTOX_API_BASE_URL = os.getenv("UPSTOX_API_BASE_URL", "https://api.upstox.com/v2").strip().rstrip("/")
+UPSTOX_INSTRUMENT_OVERRIDES = os.getenv("UPSTOX_INSTRUMENT_OVERRIDES", "").strip()
+UPSTOX_MARKET_FEED_MODE = os.getenv("UPSTOX_MARKET_FEED_MODE", "ltpc").strip().lower()
+UPSTOX_RECONNECT_SECONDS = int(os.getenv("UPSTOX_RECONNECT_SECONDS", "30") or "30")
+UPSTOX_TOKEN_PREFERENCE = os.getenv("UPSTOX_TOKEN_PREFERENCE", "analytics").strip().lower()
+UPSTOX_WEBSOCKET_ENABLED = os.getenv("UPSTOX_WEBSOCKET_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
 
 SECTOR_KEYWORDS = {
     "AUTO",
@@ -72,6 +146,31 @@ SECTOR_KEYWORDS = {
 
 def _now_label() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S %Z")
+
+
+def _upstox_token_file_value(*keys: str) -> str:
+    try:
+        payload = json.loads(UPSTOX_TOKEN_FILE.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    for key in keys:
+        value = str(payload.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+UPSTOX_ACCESS_TOKEN = (
+    os.getenv("UPSTOX_ACCESS_TOKEN", "").strip()
+    or os.getenv("UPSTOX_ANALYTICS_TOKEN", "").strip()
+    or (
+        _upstox_token_file_value("analytics_token", "access_token")
+        if UPSTOX_TOKEN_PREFERENCE == "analytics"
+        else _upstox_token_file_value("access_token", "analytics_token")
+    )
+)
 
 
 def _to_float(value: Any) -> float | None:
@@ -184,6 +283,47 @@ def _round_price(value: float | None) -> float | None:
     return round(value, 2) if value is not None else None
 
 
+def _today_key() -> str:
+    return time.strftime("%Y-%m-%d")
+
+
+def _date_key(value: dt.date) -> str:
+    return value.isoformat()
+
+
+def _parse_nse_date(value: Any) -> dt.date | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    for fmt in ("%d-%b-%Y", "%d-%b-%y", "%d-%m-%Y", "%Y-%m-%d"):
+        try:
+            return dt.datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _valid_date_key(value: Any) -> str | None:
+    text = str(value or "").strip()
+    if len(text) != 10:
+        return None
+    try:
+        time.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        return None
+    return text
+
+
+def _trade_date_key(trade: dict[str, Any], *fields: str) -> str | None:
+    for field in fields:
+        text = str(trade.get(field) or "").strip()
+        if len(text) >= 10:
+            day = _valid_date_key(text[:10])
+            if day:
+                return day
+    return None
+
+
 def _risk_reward(side: str, entry: float, stop_loss: float, target: float) -> float | None:
     if side == "BUY":
         risk = entry - stop_loss
@@ -196,6 +336,18 @@ def _risk_reward(side: str, entry: float, stop_loss: float, target: float) -> fl
     return reward / risk
 
 
+def _trade_r_multiple(side: str, entry: float, stop_loss: float, price: float) -> float | None:
+    if side == "BUY":
+        risk_per_share = entry - stop_loss
+        pnl_per_share = price - entry
+    else:
+        risk_per_share = stop_loss - entry
+        pnl_per_share = entry - price
+    if risk_per_share <= 0:
+        return None
+    return pnl_per_share / risk_per_share
+
+
 def _trade_pnl(side: str, entry: float, price: float, quantity: int) -> float:
     if side == "BUY":
         return (price - entry) * quantity
@@ -206,21 +358,28 @@ class PaperTradingEngine:
     def __init__(self) -> None:
         self.initial_capital = PAPER_INITIAL_CAPITAL
         self.trade_allocation = PAPER_TRADE_ALLOCATION
+        self.thesis_config = self._default_thesis_config()
+        self.banned_symbols = set(PAPER_BANNED_SYMBOLS)
         self.realized_pnl = 0.0
         self.candles: dict[str, list[dict[str, Any]]] = {}
         self.active_trades: dict[str, dict[str, Any]] = {}
         self.closed_trades: list[dict[str, Any]] = []
         self.fib_watch: dict[str, dict[str, Any]] = {}
+        self.signal_history: dict[str, dict[str, Any]] = {}
+        self.intraday_state_date = _today_key()
         self.next_trade_id = 1
         self.last_ideas: list[dict[str, Any]] = []
         self.last_saved_at: str | None = None
         self.persistence_error: str | None = None
+        self.market_open = True
         self._load()
 
-    def update(self, stock_groups: list[dict[str, Any]]) -> dict[str, Any]:
+    def update(self, stock_groups: list[dict[str, Any]], market_open: bool = True) -> dict[str, Any]:
+        self._reset_intraday_state_if_needed()
+        self.market_open = market_open
         stocks = self._selected_stocks(stock_groups)
         now = time.time()
-        session_open = self._session_is_open(now)
+        session_open = market_open and self._session_is_open(now)
         if not session_open:
             self.last_ideas = []
             self._persist()
@@ -228,8 +387,8 @@ class PaperTradingEngine:
         for stock in stocks:
             self._update_candle(stock, now)
         self._mark_active_trades(stocks)
-        ideas = self._build_ideas(stocks)
-        self._activate_ready_ideas(ideas)
+        ideas = self._build_ideas(stocks, now)
+        self._activate_ready_ideas(ideas, now)
         self._mark_active_trades(stocks)
         self.last_ideas = ideas
         self._persist()
@@ -240,19 +399,44 @@ class PaperTradingEngine:
         active_allocated = sum(trade["allocation"] for trade in active)
         unrealized_pnl = sum(trade.get("unrealizedPnl") or 0 for trade in active)
         equity = self.initial_capital + self.realized_pnl + unrealized_pnl
+        closed_count = len(self.closed_trades)
+        winning_trades = [trade for trade in self.closed_trades if (_to_float(trade.get("realizedPnl")) or 0) > 0]
+        losing_trades = [trade for trade in self.closed_trades if (_to_float(trade.get("realizedPnl")) or 0) < 0]
+        gross_profit = sum(_to_float(trade.get("realizedPnl")) or 0 for trade in winning_trades)
+        gross_loss = abs(sum(_to_float(trade.get("realizedPnl")) or 0 for trade in losing_trades))
+        profit_factor = gross_profit / gross_loss if gross_loss else None
         return {
             "initialCapital": self.initial_capital,
             "allocationPerTrade": self.trade_allocation,
+            "combinedAllocationPerTrade": self._thesis_allocation(THESIS_COMBINED),
+            "thesisConfig": self.thesis_config,
+            "bannedSymbols": sorted(self.banned_symbols),
             "availableCapital": self.initial_capital + self.realized_pnl - active_allocated,
             "allocatedCapital": active_allocated,
             "realizedPnl": self.realized_pnl,
             "unrealizedPnl": unrealized_pnl,
             "equity": equity,
             "activeCount": len(active),
-            "closedCount": len(self.closed_trades),
+            "closedCount": closed_count,
+            "totalTrades": len(active) + closed_count,
+            "winningTrades": len(winning_trades),
+            "losingTrades": len(losing_trades),
+            "winRate": (len(winning_trades) / closed_count) * 100 if closed_count else None,
+            "profitFactor": profit_factor,
+            "profitFactorLabel": f"{profit_factor:.2f}" if profit_factor is not None else "No losses" if gross_profit > 0 else "-",
+            "dailyReport": self.daily_report(active=active),
+            "tradeFilters": {
+                "minRrExclusive": PAPER_MIN_RR,
+                "dailyStockSlLimit": DAILY_STOCK_SL_LIMIT,
+                "combinedConfirmWindowSeconds": COMBINED_CONFIRM_WINDOW_SECONDS,
+                "bannedSymbols": sorted(self.banned_symbols),
+                "entryCutoff": f"{PAPER_ENTRY_CUTOFF_HOUR:02d}:{PAPER_ENTRY_CUTOFF_MINUTE:02d}",
+            },
             "ideaCount": len(self.last_ideas),
-            "sessionOpen": self._session_is_open(),
+            "sessionOpen": self.market_open and self._session_is_open(),
             "sessionStart": f"{PAPER_START_HOUR:02d}:{PAPER_START_MINUTE:02d}",
+            "entryCutoff": f"{PAPER_ENTRY_CUTOFF_HOUR:02d}:{PAPER_ENTRY_CUTOFF_MINUTE:02d}",
+            "entriesAllowed": self._entries_allowed(),
             "sessionStatus": self._session_status(),
             "lastSavedAt": self.last_saved_at,
             "persistencePath": str(PAPER_STATE_PATH),
@@ -261,7 +445,215 @@ class PaperTradingEngine:
             "openTrades": active,
             "activeTrades": active,
             "closedTrades": self.closed_trades[-12:],
+            "allTrades": self._all_trades_newest_first(active),
         }
+
+    def _all_trades_newest_first(self, active: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        trades = [*active, *self.closed_trades]
+        return sorted(
+            trades,
+            key=lambda trade: str(trade.get("entryTime") or trade.get("openedAt") or ""),
+            reverse=True,
+        )
+
+    def daily_report(self, date_key: str | None = None, active: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        all_dates = str(date_key or "").strip().lower() == "all"
+        day_key = _valid_date_key(date_key) or _today_key()
+        active_trades = list(self.active_trades.values()) if active is None else active
+        if all_dates:
+            closed_today = list(self.closed_trades)
+            active_for_day = active_trades
+        else:
+            closed_today = [
+                trade for trade in self.closed_trades
+                if _trade_date_key(trade, "exitTime", "closedAt") == day_key
+            ]
+            active_for_day = active_trades if day_key == _today_key() else [
+                trade for trade in active_trades
+                if _trade_date_key(trade, "entryTime", "openedAt") == day_key
+            ]
+        closed_stats = self._closed_stats(closed_today)
+        open_pnl = sum(_to_float(trade.get("unrealizedPnl")) or 0 for trade in active_for_day)
+        realized_pnl = closed_stats["pnl"]
+        return {
+            "date": "All" if all_dates else day_key,
+            "isAll": all_dates,
+            "today": _today_key(),
+            "realizedPnl": _round_price(realized_pnl),
+            "unrealizedPnl": _round_price(open_pnl),
+            "totalPnl": _round_price(realized_pnl + open_pnl),
+            "closedTrades": len(closed_today),
+            "openTrades": len(active_for_day),
+            "totalTrades": len(closed_today) + len(active_for_day),
+            "slTrades": self._all_sl_count() if all_dates else self._daily_sl_count(day_key),
+            "dailyStockSlLimit": DAILY_STOCK_SL_LIMIT,
+            "winningTrades": closed_stats["wins"],
+            "losingTrades": closed_stats["losses"],
+            "winRate": closed_stats["winRate"],
+            "profitFactor": closed_stats["profitFactor"],
+            "profitFactorLabel": closed_stats["profitFactorLabel"],
+            "availableDates": self._available_report_dates(active_trades),
+            "stockRows": self._group_report_rows(closed_today, active_for_day, "symbol"),
+            "thesisRows": self._group_report_rows(closed_today, active_for_day, "thesis"),
+            "exitRows": self._exit_report_rows(closed_today),
+        }
+
+    def _available_report_dates(self, active: list[dict[str, Any]]) -> list[str]:
+        dates = {_today_key()}
+        for trade in self.closed_trades:
+            day = _trade_date_key(trade, "exitTime", "closedAt", "entryTime", "openedAt")
+            if day:
+                dates.add(day)
+        for trade in active:
+            day = _trade_date_key(trade, "entryTime", "openedAt")
+            if day:
+                dates.add(day)
+        return sorted(dates)
+
+    @staticmethod
+    def _closed_stats(trades: list[dict[str, Any]]) -> dict[str, Any]:
+        pnls = [_to_float(trade.get("realizedPnl")) or 0 for trade in trades]
+        wins = len([pnl for pnl in pnls if pnl > 0])
+        losses = len([pnl for pnl in pnls if pnl < 0])
+        gross_profit = sum(pnl for pnl in pnls if pnl > 0)
+        gross_loss = abs(sum(pnl for pnl in pnls if pnl < 0))
+        profit_factor = gross_profit / gross_loss if gross_loss else None
+        return {
+            "pnl": sum(pnls),
+            "wins": wins,
+            "losses": losses,
+            "winRate": (wins / len(trades)) * 100 if trades else None,
+            "profitFactor": profit_factor,
+            "profitFactorLabel": f"{profit_factor:.2f}" if profit_factor is not None else "No losses" if gross_profit > 0 else "-",
+        }
+
+    def _group_report_rows(
+        self,
+        closed_trades: list[dict[str, Any]],
+        active_trades: list[dict[str, Any]],
+        group_key: str,
+    ) -> list[dict[str, Any]]:
+        groups: dict[str, dict[str, Any]] = {}
+        for trade in closed_trades:
+            label = str(trade.get(group_key) or "-")
+            row = groups.setdefault(label, {"name": label, "closed": [], "open": []})
+            row["closed"].append(trade)
+        for trade in active_trades:
+            label = str(trade.get(group_key) or "-")
+            row = groups.setdefault(label, {"name": label, "closed": [], "open": []})
+            row["open"].append(trade)
+
+        rows = []
+        for label, group in groups.items():
+            stats = self._closed_stats(group["closed"])
+            open_pnl = sum(_to_float(trade.get("unrealizedPnl")) or 0 for trade in group["open"])
+            rows.append({
+                "name": label,
+                "realizedPnl": _round_price(stats["pnl"]),
+                "unrealizedPnl": _round_price(open_pnl),
+                "totalPnl": _round_price(stats["pnl"] + open_pnl),
+                "closedTrades": len(group["closed"]),
+                "openTrades": len(group["open"]),
+                "totalTrades": len(group["closed"]) + len(group["open"]),
+                "winningTrades": stats["wins"],
+                "losingTrades": stats["losses"],
+                "winRate": stats["winRate"],
+                "profitFactorLabel": stats["profitFactorLabel"],
+            })
+        rows.sort(key=lambda row: row["totalPnl"] or 0, reverse=True)
+        return rows
+
+    def _exit_report_rows(self, closed_trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for trade in closed_trades:
+            reason = str(trade.get("exitReason") or "UNKNOWN")
+            grouped.setdefault(reason, []).append(trade)
+        rows = []
+        for reason, trades in grouped.items():
+            stats = self._closed_stats(trades)
+            rows.append({
+                "name": reason,
+                "realizedPnl": _round_price(stats["pnl"]),
+                "closedTrades": len(trades),
+                "winningTrades": stats["wins"],
+                "losingTrades": stats["losses"],
+                "winRate": stats["winRate"],
+                "profitFactorLabel": stats["profitFactorLabel"],
+            })
+        rows.sort(key=lambda row: row["realizedPnl"] or 0, reverse=True)
+        return rows
+
+    def _daily_sl_count(self, day_key: str | None = None) -> int:
+        day = _valid_date_key(day_key) or _today_key()
+        return len([
+            trade for trade in self.closed_trades
+            if _trade_date_key(trade, "exitTime", "closedAt") == day
+            and str(trade.get("exitReason") or trade.get("status") or "").upper() == "SL"
+        ])
+
+    def _all_sl_count(self) -> int:
+        return len([
+            trade for trade in self.closed_trades
+            if str(trade.get("exitReason") or trade.get("status") or "").upper() == "SL"
+        ])
+
+    def _daily_stock_sl_count(self, symbol: str, day_key: str | None = None) -> int:
+        day = _valid_date_key(day_key) or _today_key()
+        clean_symbol = str(symbol or "").strip().upper()
+        if not clean_symbol:
+            return 0
+        return len([
+            trade for trade in self.closed_trades
+            if str(trade.get("symbol") or "").strip().upper() == clean_symbol
+            and _trade_date_key(trade, "exitTime", "closedAt") == day
+            and str(trade.get("exitReason") or trade.get("status") or "").upper() == "SL"
+        ])
+
+    @staticmethod
+    def _default_thesis_config() -> dict[str, dict[str, Any]]:
+        return {
+            key: {
+                "label": str(config["label"]),
+                "enabled": bool(config["enabled"]),
+                "allocation": float(config["allocation"]),
+            }
+            for key, config in THESIS_DEFAULTS.items()
+        }
+
+    def _normalize_thesis_config(self, payload: Any) -> dict[str, dict[str, Any]]:
+        config = self._default_thesis_config()
+        if not isinstance(payload, dict):
+            return config
+        for key, defaults in config.items():
+            saved = payload.get(key)
+            if isinstance(saved, bool):
+                defaults["enabled"] = saved
+                continue
+            if not isinstance(saved, dict):
+                continue
+            if "enabled" in saved:
+                defaults["enabled"] = bool(saved.get("enabled"))
+            allocation = _to_float(saved.get("allocation"))
+            if allocation and allocation > 0:
+                defaults["allocation"] = allocation
+        return config
+
+    @staticmethod
+    def _thesis_key(thesis: str) -> str:
+        if thesis == THESIS_VWAP:
+            return THESIS_VWAP_KEY
+        if thesis == THESIS_FIB:
+            return THESIS_FIB_KEY
+        if thesis == THESIS_COMBINED:
+            return THESIS_COMBINED_KEY
+        return str(thesis or "").strip().lower()
+
+    def _thesis_enabled(self, thesis: str) -> bool:
+        return bool(self.thesis_config.get(self._thesis_key(thesis), {}).get("enabled"))
+
+    def _thesis_allocation(self, thesis: str) -> float:
+        allocation = _to_float(self.thesis_config.get(self._thesis_key(thesis), {}).get("allocation"))
+        return allocation if allocation and allocation > 0 else self.trade_allocation
 
     def _load(self) -> None:
         if not PAPER_STATE_PATH.exists():
@@ -270,9 +662,14 @@ class PaperTradingEngine:
             payload = json.loads(PAPER_STATE_PATH.read_text(encoding="utf-8"))
             self.initial_capital = _to_float(payload.get("initialCapital")) or PAPER_INITIAL_CAPITAL
             self.trade_allocation = _to_float(payload.get("allocationPerTrade")) or PAPER_TRADE_ALLOCATION
+            self.thesis_config = self._normalize_thesis_config(payload.get("thesisConfig"))
+            self.banned_symbols = set(PAPER_BANNED_SYMBOLS) | _clean_symbol_set(payload.get("bannedSymbols"))
             self.realized_pnl = _to_float(payload.get("realizedPnl")) or 0.0
             self.candles = payload.get("candles") if isinstance(payload.get("candles"), dict) else {}
             self.fib_watch = payload.get("fibWatch") if isinstance(payload.get("fibWatch"), dict) else {}
+            self.signal_history = payload.get("signalHistory") if isinstance(payload.get("signalHistory"), dict) else {}
+            self.intraday_state_date = _valid_date_key(payload.get("intradayStateDate")) or _today_key()
+            self._prune_intraday_state()
             open_trades = payload.get("openTrades") or payload.get("activeTrades")
             self.active_trades = open_trades if isinstance(open_trades, dict) else {}
             self.closed_trades = payload.get("closedTrades") if isinstance(payload.get("closedTrades"), list) else []
@@ -290,10 +687,15 @@ class PaperTradingEngine:
             "savedAt": _now_label(),
             "initialCapital": self.initial_capital,
             "allocationPerTrade": self.trade_allocation,
+            "combinedAllocationPerTrade": self._thesis_allocation(THESIS_COMBINED),
+            "thesisConfig": self.thesis_config,
+            "bannedSymbols": sorted(self.banned_symbols),
             "realizedPnl": self.realized_pnl,
             "nextTradeId": self.next_trade_id,
+            "intradayStateDate": self.intraday_state_date,
             "candles": self.candles,
             "fibWatch": self.fib_watch,
+            "signalHistory": self.signal_history,
             "openTrades": self.active_trades,
             "activeTrades": self.active_trades,
             "closedTrades": self.closed_trades,
@@ -308,6 +710,69 @@ class PaperTradingEngine:
             self.persistence_error = None
         except Exception as exc:  # noqa: BLE001 - surface persistence trouble to the UI
             self.persistence_error = f"Could not save paper trading state: {exc}"
+
+    def _reset_intraday_state_if_needed(self) -> None:
+        today = _today_key()
+        if self.intraday_state_date == today:
+            self._prune_intraday_state()
+            return
+        self.candles = {}
+        self.fib_watch = {}
+        self.signal_history = {}
+        self.last_ideas = []
+        self.intraday_state_date = today
+
+    def _prune_intraday_state(self) -> None:
+        today = _today_key()
+        self.intraday_state_date = today
+        self.fib_watch = {
+            key: watch
+            for key, watch in self.fib_watch.items()
+            if self._fib_watch_is_today(watch, today)
+        }
+        self.signal_history = {
+            key: signal
+            for key, signal in self.signal_history.items()
+            if self._signal_is_today(signal, today)
+        }
+        self.candles = {
+            symbol: today_candles
+            for symbol, candles in self.candles.items()
+            if isinstance(candles, list)
+            for today_candles in [[candle for candle in candles if self._candle_is_today(candle, today)]]
+            if today_candles
+        }
+
+    @staticmethod
+    def _fib_watch_is_today(watch: dict[str, Any], today: str) -> bool:
+        if not isinstance(watch, dict):
+            return False
+        watch_date = _valid_date_key(watch.get("date"))
+        if watch_date:
+            return watch_date == today
+        seen_at = str(watch.get("seenAt") or "")
+        return len(seen_at) >= 10 and seen_at[:10] == today
+
+    @staticmethod
+    def _signal_is_today(signal: dict[str, Any], today: str) -> bool:
+        if not isinstance(signal, dict):
+            return False
+        signal_date = _valid_date_key(signal.get("date"))
+        if signal_date:
+            return signal_date == today
+        confirmed_at = _to_float(signal.get("confirmedAt"))
+        if confirmed_at is None:
+            return False
+        return time.strftime("%Y-%m-%d", time.localtime(confirmed_at)) == today
+
+    @staticmethod
+    def _candle_is_today(candle: dict[str, Any], today: str) -> bool:
+        if not isinstance(candle, dict):
+            return False
+        bucket = _to_float(candle.get("bucket"))
+        if bucket is None:
+            return False
+        return time.strftime("%Y-%m-%d", time.localtime(bucket)) == today
 
     def _next_trade_id_from_history(self) -> int:
         max_id = 0
@@ -337,18 +802,29 @@ class PaperTradingEngine:
             return True
         return local_time.tm_hour == PAPER_START_HOUR and local_time.tm_min >= PAPER_START_MINUTE
 
+    @staticmethod
+    def _entries_allowed(now: float | None = None) -> bool:
+        local_time = time.localtime(now or time.time())
+        if local_time.tm_hour < PAPER_ENTRY_CUTOFF_HOUR:
+            return True
+        return local_time.tm_hour == PAPER_ENTRY_CUTOFF_HOUR and local_time.tm_min < PAPER_ENTRY_CUTOFF_MINUTE
+
     def _session_status(self) -> str:
+        if not self.market_open:
+            return "Market closed; paper entries paused"
+        if self._session_is_open() and not self._entries_allowed():
+            return f"Managing active trades; new entries stopped after {PAPER_ENTRY_CUTOFF_HOUR:02d}:{PAPER_ENTRY_CUTOFF_MINUTE:02d}"
         if self._session_is_open():
             return "Paper engine active"
         return f"Waiting until {PAPER_START_HOUR:02d}:{PAPER_START_MINUTE:02d} to start paper trading"
 
-    @staticmethod
-    def _selected_stocks(stock_groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _selected_stocks(self, stock_groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
         stocks = []
         for group in stock_groups:
             for stock in group.get("stocks") or []:
                 merged = {**stock, "sector": group.get("sector") or stock.get("sector"), "direction": group.get("direction") or stock.get("direction")}
-                if merged.get("symbol") and _to_float(merged.get("current")) is not None:
+                symbol = str(merged.get("symbol") or "").strip().upper()
+                if symbol and symbol not in self.banned_symbols and _to_float(merged.get("current")) is not None:
                     stocks.append(merged)
         return stocks
 
@@ -383,12 +859,20 @@ class PaperTradingEngine:
         candles = self.candles.get(symbol) or []
         return candles[-1] if candles else None
 
-    def _build_ideas(self, stocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _build_ideas(self, stocks: list[dict[str, Any]], now: float | None = None) -> list[dict[str, Any]]:
+        signal_time = now or time.time()
         ideas = []
         for stock in stocks:
             side = "BUY" if stock.get("direction") == "gain" else "SHORT"
-            ideas.append(self._vwap_idea(stock, side))
-            ideas.append(self._fib_idea(stock, side))
+            vwap_idea = self._vwap_idea(stock, side)
+            fib_idea = self._fib_idea(stock, side)
+            for idea in (vwap_idea, fib_idea):
+                if idea:
+                    self._sync_signal_history(idea, signal_time)
+                    ideas.append(idea)
+            combined_idea = self._combined_idea(stock, side, vwap_idea, fib_idea, signal_time)
+            if combined_idea:
+                ideas.append(combined_idea)
         return [idea for idea in ideas if idea]
 
     def _vwap_idea(self, stock: dict[str, Any], side: str) -> dict[str, Any] | None:
@@ -405,7 +889,7 @@ class PaperTradingEngine:
         return self._idea(
             stock,
             side,
-            "VWAP M5 Retest",
+            THESIS_VWAP,
             "Price retraces to VWAP, then a 5-minute confirmation candle triggers the trade.",
             entry,
             stop_loss,
@@ -430,8 +914,11 @@ class PaperTradingEngine:
         in_zone = zone_low <= price <= zone_high
         key = f"{stock['symbol']}|{side}|FIB"
         watch = self.fib_watch.get(key)
+        if watch and not self._fib_watch_is_today(watch, _today_key()):
+            self.fib_watch.pop(key, None)
+            watch = None
         if in_zone and not watch:
-            watch = {"seenAt": _now_label()}
+            watch = {"seenAt": _now_label(), "date": _today_key(), "zoneLow": zone_low, "zoneHigh": zone_high}
             self.fib_watch[key] = watch
         if not in_zone and watch and self._price_invalidates_fib(side, price, day_low, day_high):
             self.fib_watch.pop(key, None)
@@ -444,7 +931,7 @@ class PaperTradingEngine:
         return self._idea(
             stock,
             side,
-            "Fib Retracement Confirm",
+            THESIS_FIB,
             "Price enters the 38.2-61.8% intraday retracement zone, then the next 5-minute candle confirms.",
             entry,
             stop_loss,
@@ -453,6 +940,92 @@ class PaperTradingEngine:
             status,
             candle,
             {"zoneLow": zone_low, "zoneHigh": zone_high},
+        )
+
+    @staticmethod
+    def _signal_key(symbol: str, side: str, thesis: str) -> str:
+        return f"{str(symbol or '').strip().upper()}|{side}|{thesis}"
+
+    def _sync_signal_history(self, idea: dict[str, Any], now: float) -> None:
+        key = self._signal_key(idea["symbol"], idea["side"], idea["thesis"])
+        signal = self.signal_history.get(key)
+        if idea.get("signalTradeReady"):
+            if not signal or not signal.get("active"):
+                self.signal_history[key] = {
+                    "confirmedAt": now,
+                    "confirmedAtLabel": _now_label(),
+                    "date": _today_key(),
+                    "active": True,
+                }
+            else:
+                signal["lastSeenAt"] = now
+                signal["active"] = True
+            return
+        if signal:
+            signal["active"] = False
+            signal["lastSeenAt"] = now
+
+    def _combined_signal_match(self, symbol: str, side: str, now: float) -> dict[str, Any] | None:
+        vwap = self.signal_history.get(self._signal_key(symbol, side, THESIS_VWAP)) or {}
+        fib = self.signal_history.get(self._signal_key(symbol, side, THESIS_FIB)) or {}
+        vwap_at = _to_float(vwap.get("confirmedAt"))
+        fib_at = _to_float(fib.get("confirmedAt"))
+        if vwap_at is None or fib_at is None:
+            return None
+        diff = abs(vwap_at - fib_at)
+        latest = max(vwap_at, fib_at)
+        if diff > COMBINED_CONFIRM_WINDOW_SECONDS or now - latest > COMBINED_CONFIRM_WINDOW_SECONDS:
+            return None
+        return {
+            "vwapConfirmedAt": vwap.get("confirmedAtLabel") or time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(vwap_at)),
+            "fibConfirmedAt": fib.get("confirmedAtLabel") or time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(fib_at)),
+            "diffSeconds": round(diff, 2),
+        }
+
+    def _combined_idea(
+        self,
+        stock: dict[str, Any],
+        side: str,
+        vwap_idea: dict[str, Any] | None,
+        fib_idea: dict[str, Any] | None,
+        now: float,
+    ) -> dict[str, Any] | None:
+        price = _to_float(stock.get("current"))
+        day_high = _to_float(stock.get("high"))
+        day_low = _to_float(stock.get("low"))
+        candle = self._latest_candle(stock["symbol"])
+        if price is None or day_high is None or day_low is None or day_high <= day_low or not candle:
+            return None
+        match = self._combined_signal_match(stock["symbol"], side, now)
+        entry, stop_loss, target = self._levels(side, price, day_low, day_high, candle)
+        status = f"Waiting for VWAP and Fib confirmations within {COMBINED_CONFIRM_WINDOW_SECONDS:g} seconds"
+        if match:
+            status = (
+                "Ready: VWAP and Fib confirmed within "
+                f"{COMBINED_CONFIRM_WINDOW_SECONDS:g}s"
+            )
+        elif vwap_idea and vwap_idea.get("signalTradeReady"):
+            status = f"VWAP confirmed; waiting for Fib within {COMBINED_CONFIRM_WINDOW_SECONDS:g} seconds"
+        elif fib_idea and fib_idea.get("signalTradeReady"):
+            status = f"Fib confirmed; waiting for VWAP within {COMBINED_CONFIRM_WINDOW_SECONDS:g} seconds"
+        return self._idea(
+            stock,
+            side,
+            THESIS_COMBINED,
+            "Trade only when VWAP retest and Fib retracement confirmations occur within the configured window.",
+            entry,
+            stop_loss,
+            target,
+            bool(match),
+            status,
+            candle,
+            {
+                "combinedWindowSeconds": COMBINED_CONFIRM_WINDOW_SECONDS,
+                "vwapConfirmedAt": match.get("vwapConfirmedAt") if match else None,
+                "fibConfirmedAt": match.get("fibConfirmedAt") if match else None,
+                "confirmDiffSeconds": match.get("diffSeconds") if match else None,
+            },
+            allocation=self._thesis_allocation(THESIS_COMBINED),
         )
 
     def _idea(
@@ -468,12 +1041,28 @@ class PaperTradingEngine:
         status: str,
         candle: dict[str, Any],
         extra: dict[str, Any] | None = None,
+        allocation: float | None = None,
     ) -> dict[str, Any]:
-        quantity = max(1, int(self.trade_allocation // entry)) if entry > 0 else 0
+        trade_allocation = allocation if allocation and allocation > 0 else self._thesis_allocation(thesis)
+        quantity = max(1, int(trade_allocation // entry)) if entry > 0 else 0
         rr = _risk_reward(side, entry, stop_loss, target)
         loss_if_sl = abs(_trade_pnl(side, entry, stop_loss, quantity))
         profit_if_tp = max(0.0, _trade_pnl(side, entry, target, quantity))
         active_key = self._trade_key(stock["symbol"], thesis)
+        thesis_enabled = self._thesis_enabled(thesis)
+        rr_ok = rr is not None and rr > PAPER_MIN_RR
+        stock_sl_count = self._daily_stock_sl_count(stock["symbol"])
+        stock_sl_blocked = stock_sl_count >= DAILY_STOCK_SL_LIMIT
+        if active_key in self.active_trades:
+            idea_status = "Already active"
+        elif ready and not thesis_enabled:
+            idea_status = "Signal ready; thesis disabled"
+        elif stock_sl_blocked:
+            idea_status = f"Blocked: {stock_sl_count} SL hit today for {stock['symbol']}"
+        elif not rr_ok:
+            idea_status = f"Blocked: RR must be > {PAPER_MIN_RR:g}"
+        else:
+            idea_status = status
         idea = {
             "symbol": stock["symbol"],
             "sector": stock.get("sector") or "-",
@@ -487,10 +1076,17 @@ class PaperTradingEngine:
             "rr": round(rr, 2) if rr is not None else None,
             "lossIfSl": _round_price(loss_if_sl),
             "profitIfTp": _round_price(profit_if_tp),
-            "allocation": self.trade_allocation,
+            "allocation": trade_allocation,
             "quantity": quantity,
-            "ready": bool(ready and rr is not None and quantity > 0 and active_key not in self.active_trades),
-            "status": "Already active" if active_key in self.active_trades else status,
+            "confirmed": bool(ready),
+            "thesisEnabled": thesis_enabled,
+            "signalTradeReady": bool(ready and rr_ok and not stock_sl_blocked and quantity > 0),
+            "ready": bool(ready and thesis_enabled and rr_ok and not stock_sl_blocked and quantity > 0 and active_key not in self.active_trades),
+            "status": idea_status,
+            "minRr": PAPER_MIN_RR,
+            "rrAllowed": rr_ok,
+            "dailyStockSlCount": stock_sl_count,
+            "dailyStockSlLimit": DAILY_STOCK_SL_LIMIT,
             "m5": {
                 "open": _round_price(candle["open"]),
                 "high": _round_price(candle["high"]),
@@ -534,11 +1130,16 @@ class PaperTradingEngine:
     def _price_invalidates_fib(side: str, price: float, day_low: float, day_high: float) -> bool:
         return price < day_low if side == "BUY" else price > day_high
 
-    def _activate_ready_ideas(self, ideas: list[dict[str, Any]]) -> None:
+    def _activate_ready_ideas(self, ideas: list[dict[str, Any]], now: float | None = None) -> None:
         for idea in ideas:
             if not idea.get("ready"):
                 continue
-            if self.snapshot()["availableCapital"] < self.trade_allocation:
+            if not self._entries_allowed(now):
+                idea["ready"] = False
+                idea["status"] = f"Ready but new entries stopped after {PAPER_ENTRY_CUTOFF_HOUR:02d}:{PAPER_ENTRY_CUTOFF_MINUTE:02d}"
+                continue
+            allocation = _to_float(idea.get("allocation")) or self._thesis_allocation(str(idea.get("thesis") or ""))
+            if self.snapshot()["availableCapital"] < allocation:
                 idea["ready"] = False
                 idea["status"] = "Ready but capital is fully allocated"
                 continue
@@ -546,6 +1147,32 @@ class PaperTradingEngine:
             self.active_trades[trade["key"]] = trade
             idea["status"] = "Trade placed"
             idea["ready"] = False
+
+    def active_mark_targets(self) -> dict[str, str]:
+        return {
+            str(trade.get("symbol") or "").strip().upper(): str(trade.get("sector") or "")
+            for trade in self.active_trades.values()
+            if str(trade.get("symbol") or "").strip()
+        }
+
+    def mark_stream_prices(self, ticks: list[dict[str, Any]]) -> dict[str, Any]:
+        by_symbol = {
+            str(tick.get("symbol") or "").strip().upper(): tick
+            for tick in ticks
+            if str(tick.get("symbol") or "").strip()
+        }
+        if not by_symbol:
+            return self.snapshot()
+        for key, trade in list(self.active_trades.items()):
+            tick = by_symbol.get(str(trade.get("symbol") or "").strip().upper())
+            if not tick:
+                continue
+            price = _first_float(tick.get("current"), tick.get("ltp"), tick.get("lastPrice"))
+            if price is None:
+                continue
+            self._mark_trade_price(key, trade, price, tick)
+        self._persist()
+        return self.snapshot()
 
     def _trade_from_idea(self, idea: dict[str, Any]) -> dict[str, Any]:
         trade_id = f"PT{self.next_trade_id:04d}"
@@ -562,7 +1189,7 @@ class PaperTradingEngine:
             "stopLoss": idea["stopLoss"],
             "target": idea["target"],
             "quantity": idea["quantity"],
-            "allocation": self.trade_allocation,
+            "allocation": idea.get("allocation") or self._thesis_allocation(idea["thesis"]),
             "currentPrice": idea["currentPrice"],
             "rr": idea["rr"],
             "lossIfSl": idea["lossIfSl"],
@@ -586,26 +1213,57 @@ class PaperTradingEngine:
             price = _to_float(stock.get("current"))
             if price is None:
                 continue
-            trade["currentPrice"] = _round_price(price)
-            trade["unrealizedPnl"] = _round_price(_trade_pnl(trade["side"], trade["entry"], price, trade["quantity"]))
-            rr = _risk_reward(trade["side"], price, trade["stopLoss"], trade["target"])
-            trade["currentRr"] = round(rr, 2) if rr is not None else None
-            exit_reason = None
-            exit_price = None
-            if trade["side"] == "BUY":
-                if price <= trade["stopLoss"]:
-                    exit_reason, exit_price = "SL", trade["stopLoss"]
-                elif price >= trade["target"]:
-                    exit_reason, exit_price = "TP", trade["target"]
-            else:
-                if price >= trade["stopLoss"]:
-                    exit_reason, exit_price = "SL", trade["stopLoss"]
-                elif price <= trade["target"]:
-                    exit_reason, exit_price = "TP", trade["target"]
-            if exit_reason:
-                self._close_trade(key, trade, exit_reason, exit_price)
+            self._mark_trade_price(key, trade, price)
 
-    def _close_trade(self, key: str, trade: dict[str, Any], exit_reason: str, exit_price: float) -> None:
+    def _mark_trade_price(
+        self,
+        key: str,
+        trade: dict[str, Any],
+        price: float,
+        tick: dict[str, Any] | None = None,
+    ) -> None:
+        entry = _to_float(trade.get("entry"))
+        stop_loss = _to_float(trade.get("stopLoss"))
+        target = _to_float(trade.get("target"))
+        if entry is None or stop_loss is None or target is None:
+            return
+        trade["currentPrice"] = _round_price(price)
+        trade["unrealizedPnl"] = _round_price(_trade_pnl(trade["side"], entry, price, trade["quantity"]))
+        r_multiple = _trade_r_multiple(trade["side"], entry, stop_loss, price)
+        trade["currentRr"] = round(r_multiple, 2) if r_multiple is not None else None
+        if tick:
+            trade["lastPriceSource"] = tick.get("dataSource") or "Upstox websocket"
+            trade["lastTickAt"] = tick.get("tickTime") or _now_label()
+            trade["websocketInstrumentKey"] = tick.get("instrumentKey")
+        exit_reason = None
+        exit_price = None
+        if trade["side"] == "BUY":
+            if price <= stop_loss:
+                exit_reason, exit_price = "SL", stop_loss
+            elif price >= target:
+                exit_reason, exit_price = "TP", target
+        else:
+            if price >= stop_loss:
+                exit_reason, exit_price = "SL", stop_loss
+            elif price <= target:
+                exit_reason, exit_price = "TP", target
+        if exit_reason:
+            self._close_trade(key, trade, exit_reason, exit_price)
+
+    def close_trade_by_id(self, trade_id: str) -> dict[str, Any]:
+        requested = str(trade_id or "").strip().upper()
+        for key, trade in list(self.active_trades.items()):
+            if str(trade.get("id") or "").upper() != requested:
+                continue
+            exit_price = _to_float(trade.get("currentPrice")) or _to_float(trade.get("entry"))
+            if exit_price is None:
+                return {"ok": False, "error": f"No current price available for {requested}."}
+            closed = self._close_trade(key, trade, "MANUAL", exit_price)
+            self._persist()
+            return {"ok": True, "trade": closed}
+        return {"ok": False, "error": f"Active trade {requested or '-'} was not found."}
+
+    def _close_trade(self, key: str, trade: dict[str, Any], exit_reason: str, exit_price: float) -> dict[str, Any]:
         pnl = _trade_pnl(trade["side"], trade["entry"], exit_price, trade["quantity"])
         self.realized_pnl += pnl
         exit_time = _now_label()
@@ -621,6 +1279,7 @@ class PaperTradingEngine:
         }
         self.closed_trades.append(closed)
         self.active_trades.pop(key, None)
+        return closed
 
 
 class NSEClient:
@@ -644,6 +1303,16 @@ class NSEClient:
     def fetch_quote_equity(self, symbol: str) -> dict[str, Any]:
         encoded = parse.quote(symbol, safe="")
         return self._fetch_with_cookie_retry(f"{NSE_QUOTE_EQUITY_API}?symbol={encoded}")
+
+    def fetch_market_status(self) -> dict[str, Any]:
+        return self._fetch_with_cookie_retry(NSE_MARKET_STATUS_API)
+
+    def fetch_trading_holidays(self) -> dict[str, Any]:
+        return self._fetch_with_cookie_retry(
+            NSE_HOLIDAY_API,
+            referer=NSE_HOME,
+            warm_url=NSE_HOME,
+        )
 
     def _fetch_with_cookie_retry(
         self,
@@ -687,6 +1356,399 @@ class NSEClient:
         }
 
 
+class UpstoxInstrumentResolver:
+    def __init__(self, token: str) -> None:
+        self.token = token
+        self.cache_path = UPSTOX_INSTRUMENT_CACHE_PATH
+        self.lock = threading.RLock()
+        self.cache = self._load_cache()
+        self.cache.update(self._override_cache())
+        self.last_error: str | None = None
+
+    def resolve(self, symbols: list[str]) -> dict[str, str]:
+        resolved: dict[str, str] = {}
+        missing = []
+        with self.lock:
+            for symbol in self._clean_symbols(symbols):
+                cached = self.cache.get(symbol)
+                instrument_key = str(cached.get("instrument_key") or "") if isinstance(cached, dict) else ""
+                if instrument_key:
+                    resolved[symbol] = instrument_key
+                else:
+                    missing.append(symbol)
+
+        changed = False
+        for symbol in missing:
+            instrument = self._search_symbol(symbol)
+            if not instrument:
+                continue
+            instrument_key = str(instrument.get("instrument_key") or "")
+            if not instrument_key:
+                continue
+            resolved[symbol] = instrument_key
+            with self.lock:
+                self.cache[symbol] = {
+                    "instrument_key": instrument_key,
+                    "trading_symbol": instrument.get("trading_symbol") or symbol,
+                    "name": instrument.get("name") or instrument.get("short_name") or "",
+                    "resolvedAt": _now_label(),
+                }
+                changed = True
+        if changed:
+            self._save_cache()
+        return resolved
+
+    def _search_symbol(self, symbol: str) -> dict[str, Any] | None:
+        params = parse.urlencode(
+            {
+                "query": symbol,
+                "exchanges": "NSE",
+                "segments": "EQ",
+                "instrument_types": "EQ",
+                "page_number": "1",
+                "records": "10",
+            }
+        )
+        req = request.Request(
+            f"{UPSTOX_API_BASE_URL}/instruments/search?{params}",
+            headers=self._headers(),
+        )
+        try:
+            with request.urlopen(req, timeout=12) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001 - NSE polling should continue when Upstox lookup fails
+            self.last_error = f"{symbol}: {exc}"
+            return None
+
+        rows = payload.get("data") if isinstance(payload, dict) else []
+        if not isinstance(rows, list):
+            self.last_error = f"{symbol}: invalid Upstox instrument response"
+            return None
+        symbol_upper = symbol.upper()
+        exact = [
+            row for row in rows
+            if isinstance(row, dict)
+            and str(row.get("segment") or "").upper() == "NSE_EQ"
+            and str(row.get("instrument_type") or "").upper() == "EQ"
+            and str(row.get("trading_symbol") or "").upper() == symbol_upper
+        ]
+        if exact:
+            self.last_error = None
+            return exact[0]
+        fallback = [
+            row for row in rows
+            if isinstance(row, dict)
+            and str(row.get("segment") or "").upper() == "NSE_EQ"
+            and str(row.get("instrument_key") or "").startswith("NSE_EQ|")
+        ]
+        if fallback:
+            self.last_error = None
+            return fallback[0]
+        self.last_error = f"{symbol}: no NSE_EQ instrument found"
+        return None
+
+    def _load_cache(self) -> dict[str, dict[str, Any]]:
+        try:
+            payload = json.loads(self.cache_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        if not isinstance(payload, dict):
+            return {}
+        return {
+            str(symbol).upper(): data
+            for symbol, data in payload.items()
+            if isinstance(data, dict)
+        }
+
+    def _save_cache(self) -> None:
+        with self.lock:
+            try:
+                self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+                self.cache_path.write_text(json.dumps(self.cache, indent=2, sort_keys=True), encoding="utf-8")
+            except OSError as exc:
+                self.last_error = f"Could not save Upstox instrument cache: {exc}"
+
+    @staticmethod
+    def _override_cache() -> dict[str, dict[str, Any]]:
+        overrides = {}
+        for part in UPSTOX_INSTRUMENT_OVERRIDES.replace(",", ";").split(";"):
+            if "=" not in part:
+                continue
+            symbol, instrument_key = part.split("=", 1)
+            clean_symbol = symbol.strip().upper()
+            clean_key = instrument_key.strip()
+            if clean_symbol and clean_key:
+                overrides[clean_symbol] = {
+                    "instrument_key": clean_key,
+                    "trading_symbol": clean_symbol,
+                    "name": "manual override",
+                    "resolvedAt": _now_label(),
+                }
+        return overrides
+
+    @staticmethod
+    def _clean_symbols(symbols: list[str]) -> list[str]:
+        return sorted({str(symbol or "").strip().upper() for symbol in symbols if str(symbol or "").strip()})
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.token}",
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            ),
+        }
+
+
+class UpstoxPriceStreamer:
+    def __init__(self, on_prices) -> None:
+        self.on_prices = on_prices
+        self.enabled = UPSTOX_WEBSOCKET_ENABLED
+        self.token = UPSTOX_ACCESS_TOKEN
+        self.mode = UPSTOX_MARKET_FEED_MODE or "ltpc"
+        self.resolver = UpstoxInstrumentResolver(self.token) if self.token else None
+        self.lock = threading.RLock()
+        self.stop_event = threading.Event()
+        self.thread: threading.Thread | None = None
+        self.streamer = None
+        self.connected = False
+        self.desired_keys: set[str] = set()
+        self.subscribed_keys: set[str] = set()
+        self.key_to_symbol: dict[str, str] = {}
+        self.symbol_to_key: dict[str, str] = {}
+        self.latest_ticks: dict[str, dict[str, Any]] = {}
+        self.last_tick_at: str | None = None
+        self.last_error: str | None = None
+        self.last_subscription_at: str | None = None
+        self.resolved_count = 0
+        self.reconnect_delay_seconds = max(1, UPSTOX_RECONNECT_SECONDS)
+
+    def update_targets(self, targets: dict[str, str] | list[str]) -> None:
+        if not self.enabled:
+            return
+        symbols = self._symbols_from_targets(targets)
+        if not symbols:
+            self.stop(disconnect=True, clear_targets=True)
+            return
+        if not self.token or not self.resolver:
+            with self.lock:
+                self.last_error = "Upstox websocket enabled, but UPSTOX_ACCESS_TOKEN or UPSTOX_ANALYTICS_TOKEN is missing."
+            return
+        resolved = self.resolver.resolve(symbols)
+        key_to_symbol = {instrument_key: symbol for symbol, instrument_key in resolved.items()}
+        with self.lock:
+            self.symbol_to_key = dict(resolved)
+            self.key_to_symbol = key_to_symbol
+            self.desired_keys = set(key_to_symbol)
+            self.resolved_count = len(resolved)
+            if not resolved:
+                self.last_error = self.resolver.last_error or "No Upstox instrument keys resolved."
+        if not resolved:
+            return
+        self.start()
+        self._sync_subscription()
+
+    def start(self) -> None:
+        if not self.enabled:
+            return
+        with self.lock:
+            self.stop_event.clear()
+            if self.thread and self.thread.is_alive():
+                return
+            self.thread = threading.Thread(target=self._run, name="upstox-price-streamer", daemon=True)
+            self.thread.start()
+
+    def stop(self, disconnect: bool = True, clear_targets: bool = False) -> None:
+        self.stop_event.set()
+        with self.lock:
+            stream = self.streamer
+            if clear_targets:
+                self.desired_keys = set()
+                self.symbol_to_key = {}
+                self.key_to_symbol = {}
+                self.subscribed_keys = set()
+        if disconnect and stream:
+            self._call_streamer(stream, "disconnect")
+
+    def status(self) -> dict[str, Any]:
+        with self.lock:
+            latest = sorted(self.latest_ticks.values(), key=lambda tick: str(tick.get("tickTime") or ""), reverse=True)[:8]
+            return {
+                "provider": "upstox_websocket",
+                "enabled": self.enabled,
+                "mode": self.mode,
+                "connected": self.connected,
+                "subscribedSymbols": len(self.symbol_to_key),
+                "subscribedKeys": len(self.subscribed_keys),
+                "desiredKeys": len(self.desired_keys),
+                "resolvedSymbols": self.resolved_count,
+                "lastSubscriptionAt": self.last_subscription_at,
+                "lastTickAt": self.last_tick_at,
+                "lastError": self.last_error or (self.resolver.last_error if self.resolver else None),
+                "latestTicks": latest,
+                "cachePath": str(UPSTOX_INSTRUMENT_CACHE_PATH),
+            }
+
+    def _run(self) -> None:
+        try:
+            import upstox_client  # type: ignore[import-not-found]
+        except Exception as exc:  # noqa: BLE001 - optional dependency
+            with self.lock:
+                self.last_error = f"Install upstox-python-sdk to enable websocket streaming: {exc}"
+            return
+
+        while not self.stop_event.is_set():
+            try:
+                configuration = upstox_client.Configuration()
+                configuration.access_token = self.token
+                stream = upstox_client.MarketDataStreamerV3(upstox_client.ApiClient(configuration))
+                stream.on("open", self._on_open)
+                stream.on("message", self._on_message)
+                stream.on("error", self._on_error)
+                stream.on("close", self._on_close)
+                self._call_streamer(stream, "auto_reconnect", False)
+                with self.lock:
+                    self.streamer = stream
+                    self.connected = False
+                    self.last_error = None
+                stream.connect()
+                if not self.stop_event.wait(self.reconnect_delay_seconds):
+                    self.reconnect_delay_seconds = min(self.reconnect_delay_seconds * 2, 300)
+            except Exception as exc:  # noqa: BLE001 - keep NSE polling alive if websocket drops
+                with self.lock:
+                    self.connected = False
+                    self.streamer = None
+                    self.subscribed_keys = set()
+                    self.last_error = f"Upstox websocket stopped: {exc}"
+                if self.stop_event.wait(self.reconnect_delay_seconds):
+                    break
+                self.reconnect_delay_seconds = min(self.reconnect_delay_seconds * 2, 300)
+
+    def _on_open(self, *args) -> None:
+        with self.lock:
+            self.connected = True
+            self.last_error = None
+            self.reconnect_delay_seconds = max(1, UPSTOX_RECONNECT_SECONDS)
+        self._sync_subscription()
+
+    def _on_close(self, *args) -> None:
+        with self.lock:
+            self.connected = False
+            self.subscribed_keys = set()
+
+    def _on_error(self, *args) -> None:
+        message = args[-1] if args else "unknown websocket error"
+        with self.lock:
+            self.last_error = str(message)
+
+    def _on_message(self, *args) -> None:
+        message = args[-1] if args else None
+        ticks = self._ticks_from_message(message)
+        if not ticks:
+            return
+        with self.lock:
+            for tick in ticks:
+                self.latest_ticks[tick["symbol"]] = tick
+            self.last_tick_at = _now_label()
+        self.on_prices(ticks)
+
+    def _sync_subscription(self) -> None:
+        with self.lock:
+            stream = self.streamer
+            if not self.connected or not stream:
+                return
+            desired = set(self.desired_keys)
+            subscribed = set(self.subscribed_keys)
+        to_subscribe = sorted(desired - subscribed)
+        to_unsubscribe = sorted(subscribed - desired)
+        try:
+            if to_subscribe:
+                self._call_streamer(stream, "subscribe", to_subscribe, self.mode)
+            if to_unsubscribe:
+                self._call_streamer(stream, "unsubscribe", to_unsubscribe)
+            if to_subscribe or to_unsubscribe:
+                with self.lock:
+                    self.subscribed_keys = desired
+                    self.last_subscription_at = _now_label()
+                    self.last_error = None
+        except Exception as exc:  # noqa: BLE001
+            with self.lock:
+                self.last_error = f"Upstox subscription update failed: {exc}"
+
+    @staticmethod
+    def _call_streamer(stream, method_name: str, *args):
+        method = getattr(stream, method_name, None)
+        if method is None and "_" in method_name:
+            parts = method_name.split("_")
+            method = getattr(stream, parts[0] + "".join(part.title() for part in parts[1:]), None)
+        if method is None:
+            return None
+        return method(*args)
+
+    def _ticks_from_message(self, message: Any) -> list[dict[str, Any]]:
+        if isinstance(message, bytes):
+            with self.lock:
+                self.last_error = "Upstox SDK returned raw protobuf bytes; decoded messages are required."
+            return []
+        if isinstance(message, str):
+            try:
+                message = json.loads(message)
+            except json.JSONDecodeError:
+                return []
+        if not isinstance(message, dict):
+            return []
+        feeds = message.get("feeds")
+        if not isinstance(feeds, dict):
+            return []
+        ticks = []
+        with self.lock:
+            key_to_symbol = dict(self.key_to_symbol)
+        for instrument_key, feed in feeds.items():
+            key = str(instrument_key or "")
+            symbol = key_to_symbol.get(key)
+            if not symbol:
+                continue
+            price = self._extract_ltp(feed)
+            if price is None:
+                continue
+            ticks.append(
+                {
+                    "symbol": symbol,
+                    "current": price,
+                    "tickTime": _now_label(),
+                    "instrumentKey": key,
+                    "dataSource": "Upstox MarketDataStreamerV3",
+                    "priceIsMock": False,
+                }
+            )
+        return ticks
+
+    def _extract_ltp(self, value: Any) -> float | None:
+        if not isinstance(value, dict):
+            return None
+        ltpc = value.get("ltpc")
+        if isinstance(ltpc, dict):
+            price = _first_float(ltpc.get("ltp"), ltpc.get("last_price"), ltpc.get("lastPrice"))
+            if price is not None:
+                return price
+        for child in value.values():
+            if isinstance(child, dict):
+                price = self._extract_ltp(child)
+                if price is not None:
+                    return price
+        return None
+
+    @staticmethod
+    def _symbols_from_targets(targets: dict[str, str] | list[str]) -> list[str]:
+        if isinstance(targets, dict):
+            values = targets.keys()
+        else:
+            values = targets
+        return sorted({str(symbol or "").strip().upper() for symbol in values if str(symbol or "").strip()})
+
+
 @dataclass
 class FeedState:
     running: bool = False
@@ -697,6 +1759,8 @@ class FeedState:
     source_url: str = NSE_HEATMAP_URL
     api_url: str = NSE_ALL_INDICES_API
     stock_api_url: str = NSE_STOCK_INDICES_API
+    market_status_api_url: str = NSE_MARKET_STATUS_API
+    holiday_api_url: str = NSE_HOLIDAY_API
     poll_seconds: int = POLL_SECONDS
     fetch_count: int = 0
     sector_rows: list[dict[str, Any]] = field(default_factory=list)
@@ -705,16 +1769,28 @@ class FeedState:
     max_gainer: dict[str, Any] | None = None
     max_loser: dict[str, Any] | None = None
     market_status: dict[str, Any] = field(default_factory=dict)
+    market_clock: dict[str, Any] = field(default_factory=dict)
     snapshot_time: str | None = None
     raw_count: int = 0
+    price_streaming: dict[str, Any] = field(default_factory=dict)
 
 
 class NSEStreamer:
     def __init__(self) -> None:
         self.client = NSEClient()
         self.paper_engine = PaperTradingEngine()
+        self.price_streamer = UpstoxPriceStreamer(self._handle_stream_prices)
         self.state = FeedState()
+        self.state.paper_trading = self.paper_engine.snapshot()
+        self.state.price_streaming = self.price_streamer.status()
         self.lock = threading.RLock()
+        self.paper_lock = threading.RLock()
+        self.holiday_cache: dict[int, dict[str, str]] = {}
+        self.holiday_loaded_at = 0.0
+        self.holiday_error: str | None = None
+        self.market_status_cache: dict[str, Any] = {}
+        self.market_status_loaded_at = 0.0
+        self.market_status_error: str | None = None
         self.stop_event = threading.Event()
         self.thread: threading.Thread | None = None
 
@@ -735,33 +1811,118 @@ class NSEStreamer:
             was_running = self.state.running
             self.state.running = False
             self.stop_event.set()
-            return was_running
+        self.price_streamer.stop()
+        return was_running
 
     def refresh_once(self) -> dict[str, Any]:
-        self._fetch_and_store()
+        self._fetch_and_store(force=True)
         return self.status()
+
+    def close_paper_trade(self, trade_id: str) -> dict[str, Any]:
+        with self.paper_lock:
+            result = self.paper_engine.close_trade_by_id(trade_id)
+            paper_trading = self.paper_engine.snapshot()
+            active_targets = self.paper_engine.active_mark_targets()
+        with self.lock:
+            self.state.paper_trading = paper_trading
+            status = self.status()
+        if (self.state.market_clock or {}).get("shouldStream", False):
+            self.price_streamer.update_targets(active_targets)
+        else:
+            self.price_streamer.update_targets({})
+        return {**result, "status": status}
+
+    def paper_report(self, date_key: str | None = None) -> dict[str, Any]:
+        with self.paper_lock:
+            return self.paper_engine.daily_report(date_key)
 
     def status(self) -> dict[str, Any]:
         with self.lock:
+            clock = self.state.market_clock or {}
             data = {
                 **self.state.__dict__,
-                "streaming_label": "On" if self.state.running else "Off",
+                "streaming_label": "On" if self.state.running and clock.get("shouldStream", True) else "Scheduled" if self.state.running else "Off",
+                "price_streaming": self.price_streamer.status(),
+                "sector_selection_rule": self._sector_selection_rule(),
             }
         return data
 
+    def _handle_stream_prices(self, ticks: list[dict[str, Any]]) -> None:
+        if not ticks:
+            return
+        with self.paper_lock:
+            paper_trading = self.paper_engine.mark_stream_prices(ticks)
+            active_targets = self.paper_engine.active_mark_targets()
+        with self.lock:
+            self._overlay_stream_prices_locked(ticks)
+            self.state.paper_trading = paper_trading
+            self.state.price_streaming = self.price_streamer.status()
+        if (self.state.market_clock or {}).get("shouldStream", False):
+            self.price_streamer.update_targets(active_targets)
+        else:
+            self.price_streamer.update_targets({})
+
+    def _refresh_price_stream_targets(self) -> None:
+        if not UPSTOX_WEBSOCKET_ENABLED:
+            return
+        with self.paper_lock:
+            active_targets = self.paper_engine.active_mark_targets()
+        self.price_streamer.update_targets(active_targets)
+
+    def _overlay_stream_prices_locked(self, ticks: list[dict[str, Any]]) -> None:
+        by_symbol = {str(tick.get("symbol") or "").strip().upper(): tick for tick in ticks}
+        if not by_symbol:
+            return
+        for group in self.state.sector_stock_groups:
+            for stock in group.get("stocks") or []:
+                symbol = str(stock.get("symbol") or "").strip().upper()
+                tick = by_symbol.get(symbol)
+                if not tick:
+                    continue
+                price = _to_float(tick.get("current"))
+                if price is None:
+                    continue
+                stock["current"] = _round_price(price)
+                stock["websocketLastTick"] = tick.get("tickTime")
+                stock["websocketInstrumentKey"] = tick.get("instrumentKey")
+                stock["dataSource"] = tick.get("dataSource") or stock.get("dataSource")
+
     def _run(self) -> None:
         while not self.stop_event.is_set():
-            self._fetch_and_store()
-            self.stop_event.wait(POLL_SECONDS)
+            clock = self._market_clock()
+            self._set_market_clock(clock)
+            if clock["shouldStream"]:
+                self._fetch_and_store(market_clock=clock)
+                wait_seconds = POLL_SECONDS
+            else:
+                self.price_streamer.update_targets({})
+                wait_seconds = max(POLL_SECONDS, min(IDLE_POLL_SECONDS, int(clock.get("secondsToNextOpen") or IDLE_POLL_SECONDS)))
+            self.stop_event.wait(wait_seconds)
 
-    def _fetch_and_store(self) -> None:
+    def _fetch_and_store(self, market_clock: dict[str, Any] | None = None, force: bool = False) -> None:
+        market_clock = market_clock or self._market_clock(force=force)
+        if not force and not market_clock.get("shouldStream", False):
+            self._set_market_clock(market_clock)
+            self.price_streamer.update_targets({})
+            return
         with self.lock:
             self.state.last_fetch_started_at = _now_label()
+            self.state.market_clock = market_clock
         try:
             payload = self.client.fetch_all_indices()
             parsed = self._parse_payload(payload)
             stock_groups = self._fetch_sector_stock_groups(parsed["sector_rows"])
-            paper_trading = self.paper_engine.update(stock_groups)
+            with self.paper_lock:
+                paper_trading = self.paper_engine.update(stock_groups, market_open=bool(market_clock.get("shouldStream")))
+                active_targets = self.paper_engine.active_mark_targets()
+                fallback_ticks = self._fetch_active_trade_quote_ticks(active_targets, stock_groups)
+                if fallback_ticks:
+                    paper_trading = self.paper_engine.mark_stream_prices(fallback_ticks)
+                    active_targets = self.paper_engine.active_mark_targets()
+            if market_clock.get("shouldStream"):
+                self.price_streamer.update_targets(active_targets)
+            else:
+                self.price_streamer.update_targets({})
             with self.lock:
                 self.state.last_error = None
                 self.state.last_success_at = _now_label()
@@ -771,12 +1932,178 @@ class NSEStreamer:
                 self.state.paper_trading = paper_trading
                 self.state.max_gainer = parsed["max_gainer"]
                 self.state.max_loser = parsed["max_loser"]
-                self.state.market_status = parsed["market_status"]
+                self.state.market_status = self.market_status_cache or parsed["market_status"]
+                self.state.market_clock = market_clock
                 self.state.snapshot_time = parsed["snapshot_time"]
                 self.state.raw_count = parsed["raw_count"]
+                self.state.price_streaming = self.price_streamer.status()
         except Exception as exc:  # noqa: BLE001 - surface the feed problem to the UI
             with self.lock:
                 self.state.last_error = str(exc)
+                self.state.market_clock = market_clock
+
+    def _fetch_active_trade_quote_ticks(
+        self,
+        active_targets: dict[str, str],
+        stock_groups: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        selected_symbols = {
+            str(stock.get("symbol") or "").strip().upper()
+            for group in stock_groups
+            for stock in group.get("stocks") or []
+            if str(stock.get("symbol") or "").strip()
+        }
+        missing_symbols = sorted(
+            symbol
+            for symbol in active_targets
+            if symbol and symbol not in selected_symbols
+        )
+        ticks = []
+        for symbol in missing_symbols:
+            try:
+                quote = self.client.fetch_quote_equity(symbol)
+            except Exception:
+                continue
+            row = _stock_row({"symbol": symbol}, active_targets.get(symbol) or "", "", quote)
+            price = _to_float(row.get("current"))
+            if price is None:
+                continue
+            ticks.append(
+                {
+                    "symbol": symbol,
+                    "current": price,
+                    "tickTime": _now_label(),
+                    "instrumentKey": None,
+                    "dataSource": "NSE quote-equity fallback",
+                    "priceIsMock": False,
+                }
+            )
+        return ticks
+
+    def _set_market_clock(self, clock: dict[str, Any]) -> None:
+        with self.paper_lock:
+            paper_trading = self.paper_engine.snapshot()
+        with self.lock:
+            self.state.market_clock = clock
+            self.state.market_status = self.market_status_cache
+            self.state.paper_trading = paper_trading
+            self.state.price_streaming = self.price_streamer.status()
+
+    def _market_clock(self, force: bool = False) -> dict[str, Any]:
+        today = dt.datetime.now().date()
+        now = dt.datetime.now()
+        self._refresh_market_reference(today)
+        holidays = self.holiday_cache.get(today.year, {})
+        holiday_name = holidays.get(_date_key(today), "")
+        is_weekend = today.weekday() >= 5
+        is_holiday = bool(holiday_name)
+        in_hours = MARKET_OPEN_TIME <= now.time() <= MARKET_CLOSE_TIME
+        should_stream = not is_weekend and not is_holiday and in_hours
+        if is_weekend:
+            reason = "Weekend"
+        elif is_holiday:
+            reason = f"Trading holiday: {holiday_name}"
+        elif now.time() < MARKET_OPEN_TIME:
+            reason = "Before market open"
+        elif now.time() > MARKET_CLOSE_TIME:
+            reason = "After market close"
+        else:
+            reason = "Market hours"
+        if force and not should_stream:
+            reason = f"Manual refresh; {reason}"
+        next_open = self._next_trading_start(now)
+        return {
+            "checkedAt": _now_label(),
+            "today": _date_key(today),
+            "shouldStream": should_stream,
+            "manualRefresh": force,
+            "reason": reason,
+            "isWeekend": is_weekend,
+            "isHoliday": is_holiday,
+            "holidayName": holiday_name,
+            "marketOpenTime": MARKET_OPEN_TIME.strftime("%H:%M"),
+            "marketCloseTime": MARKET_CLOSE_TIME.strftime("%H:%M"),
+            "nextOpenAt": next_open.strftime("%Y-%m-%d %H:%M:%S"),
+            "secondsToNextOpen": max(0, int((next_open - now).total_seconds())),
+            "holidaySourceOk": not self.holiday_error,
+            "holidayError": self.holiday_error,
+            "marketStatusSourceOk": not self.market_status_error,
+            "marketStatusError": self.market_status_error,
+            "nextHoliday": self._next_holiday(today),
+        }
+
+    def _refresh_market_reference(self, today: dt.date) -> None:
+        now = time.time()
+        if today.year not in self.holiday_cache or now - self.holiday_loaded_at > 12 * 60 * 60:
+            try:
+                self.holiday_cache[today.year] = self._parse_holidays(self.client.fetch_trading_holidays())
+                self.holiday_loaded_at = now
+                self.holiday_error = None
+            except Exception as exc:  # noqa: BLE001 - fallback to weekend/time gate and surface in status
+                self.holiday_error = str(exc)
+                self.holiday_loaded_at = now
+                self.holiday_cache.setdefault(today.year, {})
+        if now - self.market_status_loaded_at > 5 * 60:
+            try:
+                self.market_status_cache = self.client.fetch_market_status()
+                self.market_status_loaded_at = now
+                self.market_status_error = None
+            except Exception as exc:  # noqa: BLE001 - informational only
+                self.market_status_error = str(exc)
+                self.market_status_loaded_at = now
+
+    @staticmethod
+    def _parse_holidays(payload: dict[str, Any]) -> dict[str, str]:
+        holidays: dict[str, str] = {}
+        containers = payload.values() if isinstance(payload, dict) else []
+        for container in containers:
+            if not isinstance(container, list):
+                continue
+            for item in container:
+                if not isinstance(item, dict):
+                    continue
+                holiday_date = _parse_nse_date(item.get("tradingDate") or item.get("date") or item.get("holidayDate"))
+                if not holiday_date:
+                    continue
+                description = str(item.get("description") or item.get("name") or item.get("occasion") or "Trading holiday")
+                holidays[_date_key(holiday_date)] = description
+        return holidays
+
+    def _next_trading_start(self, now: dt.datetime) -> dt.datetime:
+        candidate = dt.datetime.combine(now.date(), MARKET_OPEN_TIME)
+        if now.time() >= MARKET_OPEN_TIME:
+            candidate += dt.timedelta(days=1)
+        while True:
+            holidays = self.holiday_cache.get(candidate.year, {})
+            if candidate.weekday() < 5 and _date_key(candidate.date()) not in holidays:
+                return candidate
+            candidate += dt.timedelta(days=1)
+
+    def _next_holiday(self, today: dt.date) -> dict[str, str] | None:
+        rows = []
+        for year_rows in self.holiday_cache.values():
+            for date_key, description in year_rows.items():
+                holiday_date = _parse_nse_date(date_key)
+                if holiday_date and holiday_date >= today:
+                    rows.append((holiday_date, description))
+        if not rows:
+            return None
+        holiday_date, description = min(rows, key=lambda item: item[0])
+        return {"date": _date_key(holiday_date), "description": description}
+
+    @staticmethod
+    def _sector_selection_rule() -> dict[str, Any]:
+        return {
+            "sectorPickCount": SECTOR_PICK_COUNT,
+            "stocksPerSector": STOCKS_PER_SECTOR,
+            "minRrExclusive": PAPER_MIN_RR,
+            "dailyStockSlLimit": DAILY_STOCK_SL_LIMIT,
+            "label": (
+                f"NSE Top {SECTOR_PICK_COUNT} / Bottom {SECTOR_PICK_COUNT}; "
+                f"{STOCKS_PER_SECTOR} stocks each; RR > {PAPER_MIN_RR:g}; "
+                f"max {DAILY_STOCK_SL_LIMIT} SL per stock/day"
+            ),
+        }
 
     def _fetch_sector_stock_groups(self, sector_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         gain_sectors = sector_rows[:SECTOR_PICK_COUNT]
@@ -892,6 +2219,10 @@ class AppHandler(BaseHTTPRequestHandler):
             self._serve_static(name, content_type)
         elif self.path == "/api/status":
             self._json(streamer.status())
+        elif self.path.startswith("/api/paper-pnl"):
+            query = parse.parse_qs(parse.urlsplit(self.path).query)
+            date_key = (query.get("date") or [""])[0]
+            self._json({"ok": True, "dailyReport": streamer.paper_report(date_key)})
         else:
             self._not_found()
 
@@ -904,6 +2235,10 @@ class AppHandler(BaseHTTPRequestHandler):
             self._json({"ok": True, "stopped": stopped, "status": streamer.status()})
         elif self.path == "/api/refresh":
             self._json({"ok": True, "status": streamer.refresh_once()})
+        elif self.path == "/api/paper-trades/close":
+            payload = self._read_json()
+            result = streamer.close_paper_trade(str(payload.get("trade_id") or payload.get("id") or ""))
+            self._json(result, 200 if result.get("ok") else 400)
         else:
             self._not_found()
 
@@ -930,6 +2265,20 @@ class AppHandler(BaseHTTPRequestHandler):
             self.wfile.write(encoded)
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, socket.timeout):
             return
+
+    def _read_json(self) -> dict[str, Any]:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return {}
+        try:
+            payload = self.rfile.read(length)
+            data = json.loads(payload.decode("utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            return {}
+        return data if isinstance(data, dict) else {}
 
     def _not_found(self) -> None:
         self._json({"error": "not found"}, 404)
