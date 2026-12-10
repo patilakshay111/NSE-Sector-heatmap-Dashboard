@@ -1408,6 +1408,9 @@ def main() -> None:
     except ValueError:
         port = 8775
     streamer.start()
+    # One full snapshot at boot so cold starts (incl. off-hours restarts)
+    # show last-close data immediately instead of waiting for market open.
+    threading.Thread(target=streamer.refresh_once, name="nse-initial-snapshot", daemon=True).start()
     server = DashboardHTTPServer((host, port), AppHandler)
     url = f"http://{host}:{port}"
     print(f"NSE AI Insights Dashboard: {url}")
