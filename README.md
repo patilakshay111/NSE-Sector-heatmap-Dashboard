@@ -1,5 +1,7 @@
 # NSE AI Insights Dashboard
 
+**Live:** https://nse-sector-heatmap-dashboard.onrender.com/
+
 Live NSE sector intelligence: streaming heatmap, AI-computed market regime,
 momentum + breadth analytics, official NSE MCP enrichment, and an Ask-AI
 analyst grounded in live market data.
