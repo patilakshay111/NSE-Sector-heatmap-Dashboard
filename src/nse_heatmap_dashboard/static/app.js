@@ -93,12 +93,14 @@ function render(d) {
   // stat cards
   const rows = d.sector_rows || [];
   const avg = rows.length ? rows.reduce((a, r) => a + (r.percentChange || 0), 0) / rows.length : null;
+  const vx = d.vix || {};
   $("statCards").innerHTML = [
     ["Sectors tracked", rows.length, ""],
     ["Avg sector move", avg == null ? "—" : pct(avg), cls(avg)],
     ["Breadth", ins.breadthPct != null ? `${ins.breadthPct >= 0 ? "+" : ""}${(ins.breadthPct * 100).toFixed(1)}%` : "—", cls(ins.breadthPct)],
     ["Advancing", ins.greenCount ?? "—", "up"],
     ["Declining", ins.redCount ?? "—", "down"],
+    ["India VIX", vx.last != null ? inr(vx.last) : "—", cls(vx.percentChange)],
     ["NSE ticks", d.fetch_count ?? 0, ""],
   ].map(([l, v, c]) => `<div class="card"><small>${l}</small><b class="${c}">${v}</b></div>`).join("");
 

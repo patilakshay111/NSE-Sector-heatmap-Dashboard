@@ -144,6 +144,8 @@ ASK_SYSTEM_PROMPT = """You are Anubhav, the AI trading assistant inside the NSE 
 Rules:
 - Educational market commentary only — never a buy/sell recommendation, never personal financial advice.
 - Prices in INR (₹) with Indian digit grouping. Percent moves with 2 decimals.
+- VERIFIED QUOTE blocks are pre-computed and exact — copy those figures verbatim into your answer. Never do your own price or percentage arithmetic.
+- Refer to stocks by ticker only (e.g. M&M). Never expand a ticker into a company name from memory.
 - Compact for a narrow chat box: at most ONE blank line between blocks, tight "-" bullet lists, no filler openers.
 - When citing a sector, give its % move + advance/decline breadth."""
 
@@ -674,6 +676,60 @@ def build_insights(sector_rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- Ask-AI (Groq primary, Gemini fallback, REST only)
 
+# Words that look like tickers but are ordinary English — never MCP-lookup these.
+# (They once leaked into answers as "Based on live data for BUY, SELL".)
+SYMBOL_STOPWORDS = {
+    "BUY", "SELL", "HOLD", "THE", "AND", "FOR", "WHAT", "WHICH", "WITH", "FROM",
+    "ABOUT", "SECTOR", "SECTORS", "MARKET", "MARKETS", "TODAY", "STRONG", "WEAK",
+    "WEAKEST", "TOP", "BEST", "WORST", "MOMENTUM", "BREADTH", "REGIME", "MIXED",
+    "STOCK", "STOCKS", "PRICE", "PRICES", "SHARE", "NEWS", "WHY", "HOW", "TELL",
+    "SHOW", "GIVE", "ANY", "ARE", "HAS", "HAVE", "THIS", "THAT", "INTO", "OVER",
+    "UNDER", "HIGH", "HIGHER", "LOW", "LOWER", "GAIN", "GAINERS", "LOSER",
+    "LOSERS", "RISE", "FALL", "FALLING", "GOING", "OUTLOOK", "WEEK", "MONTH",
+    "STRONGEST", "DAY", "LIVE", "LATEST", "GOOD", "PLEASE", "SHOULD",
+}
+# Hand-verified ticker → display name. Never let the model expand these itself.
+KNOWN_NAMES = {"M&M": "Mahindra & Mahindra"}
+
+
+def _extract_symbols(question: str) -> list[str]:
+    found: list[str] = []
+    upper = question.upper()
+    if "M&M" in upper or "M AND M" in upper:
+        found.append("M&M")
+    for tok in __import__("re").findall(r"[A-Z]{3,12}", upper):
+        if tok not in SYMBOL_STOPWORDS and tok not in found:
+            found.append(tok)
+    return found[:4]
+
+
+def _verified_quote_block(symbol: str, quote: dict[str, Any]) -> str | None:
+    st = quote.get("stock") if isinstance(quote, dict) else None
+    if not isinstance(st, dict):
+        return None
+    ltp = _to_float(st.get("lastTradedPrice"))
+    prev = _to_float(st.get("preClosePrice"))
+    chg = _to_float(st.get("change"))
+    pct = _to_float(st.get("perChange"))
+    if ltp is None or prev is None:
+        return None
+    name = KNOWN_NAMES.get(symbol, symbol)
+    if chg is None:
+        chg = ltp - prev
+    if pct is None and prev:
+        pct = chg / prev * 100
+    rng = ""
+    hi, lo = _to_float(st.get("highPrice")), _to_float(st.get("lowPrice"))
+    if hi is not None and lo is not None:
+        rng = f" | day range \u20b9{lo:,.2f}-\u20b9{hi:,.2f}"
+    vol = _to_float(st.get("volume"))
+    vol_txt = f" | volume {vol:,.0f} shares" if vol else ""
+    return (
+        f"VERIFIED QUOTE - {name} ({symbol}): LTP \u20b9{ltp:,.2f} | prev close \u20b9{prev:,.2f} | "
+        f"day change {'+' if chg >= 0 else ''}\u20b9{chg:,.2f} ({'+' if (pct or 0) >= 0 else ''}{pct:.2f}%){rng}{vol_txt}. "
+        f"COPY THESE EXACTLY - never recompute, never rename the company."
+    )
+
 _BROWSER_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"}
 
 
@@ -833,7 +889,7 @@ def build_briefing(question_context: str) -> dict[str, Any] | None:
     """One LLM call → one hourly briefing dict. ~6/day, far under free quotas."""
     if not (GROQ_API_KEY or GEMINI_API_KEY):
         return None
-    answer, provider = _llm(BRIEF_SYSTEM, question_context, max_tokens=400)
+    answer, provider = _llm(BRIEF_SYSTEM, question_context, max_tokens=900)
     if not answer:
         return None
     return {"at": _now_label(), "provider": provider, "text": answer}
@@ -855,6 +911,7 @@ class FeedState:
         self.sector_rows: list[dict[str, Any]] = []
         self.sector_stock_groups: list[dict[str, Any]] = []
         self.insights: dict[str, Any] = {}
+        self.vix: dict[str, Any] | None = None
         self.mcp_snapshot: dict[str, Any] = {}
         self.max_gainer: dict[str, Any] | None = None
         self.max_loser: dict[str, Any] | None = None
@@ -930,6 +987,7 @@ class NSEStreamer:
                 "sector_rows": self.state.sector_rows,
                 "sector_stock_groups": self.state.sector_stock_groups,
                 "insights": self.state.insights,
+                "vix": self.state.vix,
                 "mcp_snapshot": self.state.mcp_snapshot,
                 "mcp": self.mcp.status() if self.mcp else {"enabled": False},
                 "max_gainer": self.state.max_gainer,
@@ -964,17 +1022,20 @@ class NSEStreamer:
         if mcp_snapshot.get("gainers_losers"):
             lines.append(f"NSE MCP movers feed: {json.dumps(mcp_snapshot['gainers_losers'])[:600]}")
         # symbol-aware enrichment: detect likely tickers, pull live MCP quotes
-        symbols = sorted({t for t in __import__("re").findall(r"[A-Z]{3,12}", question.upper()) if len(t) <= 12})
+        symbols = _extract_symbols(question)
         mcp_notes: list[str] = []
         if self.mcp and symbols:
             self.mcp.refresh_tools()
-            for sym in symbols[:4]:
+            for sym in symbols:
+                block = None
                 try:
                     q = self.mcp.quote(sym)
+                    if q:
+                        block = _verified_quote_block(sym, q)
                 except Exception:
                     q = None
-                if q:
-                    mcp_notes.append(f"MCP quote {sym}: {json.dumps(q)[:500]}")
+                if block:
+                    mcp_notes.append(block)
                 else:
                     continue
                 try:
@@ -982,7 +1043,7 @@ class NSEStreamer:
                 except Exception:
                     h = None
                 if h:
-                    mcp_notes.append(f"MCP history {sym}: {json.dumps(h)[:500]}")
+                    mcp_notes.append(f"MCP 3-month history for {sym}: {json.dumps(h)[:500]}")
         if mcp_notes:
             lines.append("Live NSE MCP lookups:\n" + "\n".join(mcp_notes))
         context = "Live dashboard snapshot (NSE scrape + NSE MCP + analytics):\n" + "\n".join(lines)
@@ -1091,6 +1152,7 @@ class NSEStreamer:
                 self.state.sector_rows = parsed["sector_rows"]
                 self.state.sector_stock_groups = stock_groups
                 self.state.insights = insights
+                self.state.vix = parsed.get("vix")
                 self.state.max_gainer = parsed["max_gainer"]
                 self.state.max_loser = parsed["max_loser"]
                 self.state.market_status = self.market_status_cache or parsed["market_status"]
@@ -1314,6 +1376,16 @@ class NSEStreamer:
         sector_rows = [_sector_row(item) for item in rows if isinstance(item, dict) and _is_sector_index(item)]
         sector_rows = [row for row in sector_rows if row["percentChange"] is not None]
         sector_rows.sort(key=lambda row: row["percentChange"], reverse=True)
+        vix = None
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            if _clean_index_symbol(str(item.get("indexSymbol") or item.get("index") or "")).upper() == "INDIA VIX":
+                vix = {"symbol": "INDIA VIX",
+                       "last": _to_float(item.get("last") or item.get("lastPrice") or item.get("ltp")),
+                       "change": _to_float(item.get("variation") or item.get("change")),
+                       "percentChange": _to_float(item.get("percentChange") or item.get("perChange") or item.get("pChange"))}
+                break
         max_gainer = sector_rows[0] if sector_rows else None
         max_loser = sector_rows[-1] if sector_rows else None
         market_status = payload.get("marketStatus") or payload.get("marketState") or {}
@@ -1322,7 +1394,7 @@ class NSEStreamer:
             or payload.get("time")
             or next((item.get("lastUpdateTime") for item in rows if isinstance(item, dict) and item.get("lastUpdateTime")), None)
         )
-        return {"sector_rows": sector_rows, "max_gainer": max_gainer, "max_loser": max_loser,
+        return {"sector_rows": sector_rows, "vix": vix, "max_gainer": max_gainer, "max_loser": max_loser,
                 "market_status": market_status, "snapshot_time": snapshot_time, "raw_count": len(rows)}
 
 
