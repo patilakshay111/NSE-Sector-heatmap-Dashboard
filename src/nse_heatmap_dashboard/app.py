@@ -1392,8 +1392,13 @@ class AppHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    host = "127.0.0.1"
-    port = 8775
+    # HOST/PORT from env so always-on hosts (Railway/Render) can bind correctly.
+    # Local default stays http://127.0.0.1:8775.
+    host = os.getenv("HOST", "127.0.0.1")
+    try:
+        port = int(os.getenv("PORT", "8775") or "8775")
+    except ValueError:
+        port = 8775
     streamer.start()
     server = DashboardHTTPServer((host, port), AppHandler)
     url = f"http://{host}:{port}"

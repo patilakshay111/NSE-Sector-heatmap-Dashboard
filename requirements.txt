@@ -1,0 +1,2 @@
+# No third-party dependencies — NSE AI Insights runs on Python stdlib only.
+# (This file exists so Render/Railway Python builds have a valid install step.)
