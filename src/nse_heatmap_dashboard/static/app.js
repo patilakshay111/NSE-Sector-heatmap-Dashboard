@@ -1,678 +1,386 @@
-const state = {
-  view: "dashboard",
-  status: null,
-  theme: document.documentElement.dataset.theme === "dark" ? "dark" : "light",
-  paperTradesMode: "today",
-  paperTradesDate: null,
-  pnlMode: "today",
-  pnlDate: null,
+/* NSE AI Insights — polling, views, chat. No dependencies. */
+const S = { data: null, timer: null, chatBusy: false };
+const $ = (id) => document.getElementById(id);
+const inr = (n) => (n === null || n === undefined || isNaN(n) ? "—" : Number(n).toLocaleString("en-IN", { maximumFractionDigits: 2 }));
+const pct = (n) => (n === null || n === undefined || isNaN(n) ? "—" : `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`);
+const cls = (n) => (n > 0 ? "up" : n < 0 ? "down" : "");
+const fmtPrice = (x) => {
+  if (!x || x.price == null) return "—";
+  const cur = String(x.currency || "").toUpperCase();
+  const sym = cur === "INR" ? "₹" : cur === "JPY" ? "¥" : cur === "GBP" ? "£" : cur === "HKD" ? "HK$" : cur === "USD" || cur === "" ? "$" : cur + " ";
+  return sym + inr(x.price);
 };
 
-function q(selector) {
-  return document.querySelector(selector);
+/* ---------- views ---------- */
+const TITLES = { overview: "Market Overview", heatmap: "Heatmap", sectors: "Sectors", insights: "Insights" };
+S.screen = "all";
+// theme: terminal (dark gold) · blush (light pastel, Tejaswini palette)
+try {
+  const saved = localStorage.getItem("nse-theme");
+  if (saved) document.documentElement.dataset.theme = saved;
+} catch {}
+function paintThemeBtns() {
+  document.querySelectorAll(".themes button").forEach((b) =>
+    b.classList.toggle("on", b.dataset.theme === document.documentElement.dataset.theme));
 }
+document.querySelectorAll(".themes button").forEach((b) => {
+  b.addEventListener("click", () => {
+    document.documentElement.dataset.theme = b.dataset.theme;
+    try { localStorage.setItem("nse-theme", b.dataset.theme); } catch {}
+    paintThemeBtns();
+  });
+});
+paintThemeBtns();
+document.querySelectorAll("#screenChips button").forEach((b) => {
+  b.addEventListener("click", () => {
+    document.querySelectorAll("#screenChips button").forEach((x) => x.classList.remove("on"));
+    b.classList.add("on");
+    S.screen = b.dataset.screen;
+    if (S.data) render(S.data);
+  });
+});
+document.querySelectorAll("#nav button").forEach((b) => {
+  b.addEventListener("click", () => {
+    document.querySelectorAll("#nav button").forEach((x) => x.classList.remove("active"));
+    b.classList.add("active");
+    document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
+    $("view-" + b.dataset.view).classList.add("active");
+  });
+});
 
-function applyTheme(theme) {
-  state.theme = theme === "dark" ? "dark" : "light";
-  if (state.theme === "dark") {
-    document.documentElement.dataset.theme = "dark";
-  } else {
-    delete document.documentElement.dataset.theme;
-  }
-  localStorage.setItem("theme", state.theme);
-
-  const toggle = q("#theme-toggle");
-  const isDark = state.theme === "dark";
-  toggle.textContent = isDark ? "Light Mode" : "Dark Mode";
-  toggle.setAttribute("aria-pressed", String(isDark));
+/* ---------- polling ---------- */
+async function poll() {
+  try {
+    const r = await fetch("/api/status", { cache: "no-store" });
+    if (!r.ok) return;
+    S.data = await r.json();
+    render(S.data);
+  } catch { /* keep last frame on blips */ }
 }
-
-async function api(path, options = {}) {
-  const res = await fetch(path, options);
-  if (!res.ok) throw new Error(`${path} failed: ${res.status}`);
-  return res.json();
+async function action(url) {
+  try {
+    const r = await fetch(url, { method: "POST" });
+    if (r.ok) { S.data = await r.json().then((d) => d.status || d); render(S.data); }
+  } catch {}
+  poll();
 }
+const btnR = $("btnRefresh"), btnT = $("btnToggle");
+if (btnR) btnR.addEventListener("click", () => action("/api/refresh"));
+if (btnT) btnT.addEventListener("click", async () => {
+  if (!S.data) return;
+  await action(S.data.running ? "/api/stop" : "/api/start");
+});
 
-function fmt(value, digits = 2) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return "-";
-  return n.toLocaleString("en-IN", { maximumFractionDigits: digits });
-}
+/* ---------- render ---------- */
+function render(d) {
+  const clock = d.market_clock || {};
+  $("clockLine").textContent = `${clock.reason || ""} · ${clock.today || ""} ${new Date().toLocaleTimeString("en-IN")}`;
+  const live = d.running && (clock.shouldStream !== false);
+  $("livePill").classList.toggle("off", !live);
+  $("liveText").textContent = live ? "Live" : d.running ? "Scheduled" : "Stopped";
+  const btnT2 = $("btnToggle");
+  if (btnT2) { btnT2.textContent = d.running ? "Stop" : "Start"; btnT2.className = d.running ? "btn danger" : "btn primary"; }
 
-function pct(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return "-";
-  return `${n >= 0 ? "+" : ""}${fmt(n, 2)}%`;
-}
+  const ins = d.insights || {};
+  const regime = ins.regime || "—";
+  $("regimeMini").textContent = `REGIME · ${regime}`;
+  const rn = $("regimeName");
+  rn.textContent = regime;
+  rn.className = regime === "RISK-ON" ? "bull" : regime === "RISK-OFF" ? "bear" : "neutral";
+  $("regimeConf").textContent = ins.regimeConfidence != null ? `${ins.regimeConfidence}%` : "—";
+  $("regimeBar").style.width = `${ins.regimeConfidence || 0}%`;
 
-function safe(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll("\"", "&quot;")
-    .replaceAll("'", "&#039;");
-}
+  // stat cards
+  const rows = d.sector_rows || [];
+  const avg = rows.length ? rows.reduce((a, r) => a + (r.percentChange || 0), 0) / rows.length : null;
+  $("statCards").innerHTML = [
+    ["Sectors tracked", rows.length, ""],
+    ["Avg sector move", avg == null ? "—" : pct(avg), cls(avg)],
+    ["Breadth", ins.breadthPct != null ? `${ins.breadthPct >= 0 ? "+" : ""}${(ins.breadthPct * 100).toFixed(1)}%` : "—", cls(ins.breadthPct)],
+    ["Advancing", ins.greenCount ?? "—", "up"],
+    ["Declining", ins.redCount ?? "—", "down"],
+    ["NSE ticks", d.fetch_count ?? 0, ""],
+  ].map(([l, v, c]) => `<div class="card"><small>${l}</small><b class="${c}">${v}</b></div>`).join("");
 
-function changeClass(value) {
-  const n = Number(value || 0);
-  if (n > 0) return "good";
-  if (n < 0) return "bad";
-  return "warn";
-}
+  // feed
+  const feed = ins.feed || [];
+  $("feed").innerHTML = feed.length
+    ? feed.map((f) => `<div class="feed-item ${f.tone}"><time>${f.time}</time><p>${esc(f.text)}</p></div>`).join("")
+    : `<div class="feed-item"><time>--:--</time><p>Loading market snapshot…</p></div>`;
 
-function tradeTimestamp(value) {
-  const text = String(value || "");
-  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):?(\d{2})?/);
-  if (!match) return 0;
-  return Number(`${match[1]}${match[2]}${match[3]}${match[4]}${match[5]}${match[6] || "00"}`);
-}
+  // ticker tape (doubled for a seamless loop)
+  const tapeItems = [...rows].sort((a, b) => (b.percentChange || 0) - (a.percentChange || 0))
+    .map((r) => `<span>${esc(r.symbol)} <b class="${cls(r.percentChange)}">${pct(r.percentChange)}</b></span>`).join("");
+  $("tapeTrack").innerHTML = tapeItems + tapeItems;
 
-function tradeDateKey(value) {
-  const text = String(value || "");
-  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!match) return "";
-  return `${match[1]}-${match[2]}-${match[3]}`;
-}
+  // heatmap
+  const tiles = (ins.sectors && ins.sectors.length ? ins.sectors : rows.map((r) => ({ ...r, signal: 50 }))).slice(0, 24);
+  $("heatmap").innerHTML = tiles.map((t) => `
+    <div class="tile ${cls(t.percentChange)}">
+      <h3>${esc(t.symbol)}</h3>
+      <div class="pct">${pct(t.percentChange)}</div>
+      <div class="ltp">₹${inr(t.last)} · Adv ${t.advances ?? 0} / Dec ${t.declines ?? 0}</div>
+      <div class="sig"><span class="verdict ${t.tone || "neutral"}">${t.verdict || "NEUTRAL"}</span><span class="sigbar"><i style="width:${t.signal ?? 50}%"></i></span></div>
+    </div>`).join("");
 
-function formatEntryTime(value) {
-  const text = String(value || "");
-  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
-  if (!match) return "-";
-  return `${match[3]}:${match[2]}:${match[1]} ${match[4]}:${match[5]}`;
-}
-
-function formatExitTime(value) {
-  const text = String(value || "");
-  const match = text.match(/(?:^|\s)(\d{2}):(\d{2})/);
-  if (!match) return "-";
-  return `${match[1]}:${match[2]}`;
-}
-
-function exitReason(trade) {
-  return String(trade?.exitReason || "ACTIVE").toUpperCase();
-}
-
-function paperTradeStats(trades) {
-  const closed = trades.filter((trade) => exitReason(trade) !== "ACTIVE");
-  const active = trades.length - closed.length;
-  const winners = closed.filter((trade) => Number(trade.realizedPnl || 0) > 0).length;
-  const totalPnl = trades.reduce((sum, trade) => sum + Number(trade.realizedPnl ?? trade.unrealizedPnl ?? 0), 0);
-  let equity = 0;
-  let peak = 0;
-  let maxDrawdown = 0;
-  [...closed]
-    .sort((left, right) => (
-      tradeTimestamp(left.exitTime || left.closedAt || left.entryTime || left.openedAt)
-      - tradeTimestamp(right.exitTime || right.closedAt || right.entryTime || right.openedAt)
-    ))
-    .forEach((trade) => {
-      equity += Number(trade.realizedPnl || 0);
-      peak = Math.max(peak, equity);
-      maxDrawdown = Math.max(maxDrawdown, peak - equity);
-    });
-  return {
-    total: trades.length,
-    active,
-    closed: closed.length,
-    winRate: closed.length ? (winners / closed.length) * 100 : null,
-    totalPnl,
-    maxDrawdown,
+  // sectors table (with screen filters)
+  let tableRows = [...rows].sort((a, b) => (b.percentChange || 0) - (a.percentChange || 0));
+  const sigOf = (s) => ((ins.sectors || []).find((x) => x.symbol === s) || {});
+  const rangeTxt = (r) => {
+    const s = sigOf(r.symbol);
+    if (s.rangePos == null) return "—";
+    const p = Math.round(s.rangePos * 100);
+    return p >= 80 ? `near highs ${p}%` : p <= 20 ? `near lows ${p}%` : `mid ${p}%`;
   };
-}
+  if (S.screen === "leaders") tableRows = tableRows.filter((r) => (r.percentChange || 0) > 0);
+  if (S.screen === "laggards") tableRows = tableRows.filter((r) => (r.percentChange || 0) < 0);
+  if (S.screen === "signal") tableRows = tableRows.filter((r) => (sigOf(r.symbol).signal || 0) >= 55);
+  $("sectorCount").textContent = `· ${tableRows.length}/${rows.length} sectors`;
+  document.querySelector("#sectorTable tbody").innerHTML = tableRows.map((r) => {
+      const s = sigOf(r.symbol);
+      return `<tr><td>${esc(r.symbol)}</td><td>₹${inr(r.last)}</td><td class="${cls(r.percentChange)}">${pct(r.percentChange)}</td><td>${r.advances}</td><td>${r.declines}</td><td class="muted">${rangeTxt(r)}</td><td><span class="verdict ${s.tone || "neutral"}">${s.verdict || "—"}</span></td></tr>`;
+    }).join("");
 
-function heatColor(value) {
-  const n = Number(value || 0);
-  if (n > 0) return "var(--heat-good)";
-  if (n < 0) return "var(--heat-bad)";
-  return "var(--heat-flat)";
-}
+  // stock groups
+  const groups = d.sector_stock_groups || [];
+  $("stockGroups").innerHTML = groups.map((g) => `
+    <div class="group"><h4>${esc(g.sector)} <span class="dir-${g.direction === "gain" ? "gain" : "loss"}">· ${g.direction === "gain" ? "▲ leaders" : "▼ laggards"}</span></h4>
+    ${(g.stocks || []).map((s) => `<div class="stockrow"><span>${esc(s.symbol)}</span><span class="${cls(s.percentChange)}">₹${inr(s.current)} · ${pct(s.percentChange)}</span></div>`).join("") || `<p class="muted">No stocks right now.</p>`}
+    </div>`).join("");
 
-function titleForView(view) {
-  return String(view || "")
-    .split("-")
-    .map((part) => part ? part[0].toUpperCase() + part.slice(1) : "")
-    .join(" ");
-}
+  // insights panels
+  const row = (s) => `<div class="mrow"><div>${esc(s.symbol)}<small>Adv ${s.advances} · Dec ${s.declines}</small></div><b class="${cls(s.percentChange)}">${pct(s.percentChange)}</b></div>`;
+  $("leaders").innerHTML = (ins.leaders || []).map(row).join("") || "<p class='muted'>—</p>";
+  $("laggards").innerHTML = (ins.laggards || []).map(row).join("") || "<p class='muted'>—</p>";
+  const bp = ins.breadthPct || 0;
+  const gpct = Math.round(((bp + 1) / 2) * 100);
+  // breadth donut + read
+  let tA = 0, tD = 0, tU = 0;
+  rows.forEach((r) => { tA += r.advances || 0; tD += r.declines || 0; tU += r.unchanged || 0; });
+  const tT = tA + tD + tU || 1;
+  const advShare = Math.round(tA / tT * 100);
+  const C = 2 * Math.PI * 34;
+  const seg = (frac, off, color) => `<circle cx="45" cy="45" r="34" fill="none" stroke="${color}" stroke-width="12" stroke-dasharray="${(frac * C).toFixed(1)} ${C.toFixed(1)}" stroke-dashoffset="${(-off * C).toFixed(1)}" transform="rotate(-90 45 45)" opacity="0.9"/>`;
+  $("breadthBox").innerHTML = `
+    <div class="donut-wrap">
+      <svg width="90" height="90" viewBox="0 0 90 90">${seg(tA / tT, 0, "#3ddc84")}${seg(tD / tT, tA / tT, "#ff6b6b")}${seg(tU / tT, (tA + tD) / tT, "#5b6373")}<text x="45" y="50" text-anchor="middle" fill="var(--txt)" font-size="15" font-family="var(--mono)" font-weight="600">${advShare}%</text></svg>
+      <div class="donut-legend"><div style="color:var(--green)">■ ${tA} advances</div><div style="color:var(--red)">■ ${tD} declines</div><div>■ ${tU} unchanged</div></div>
+    </div>
+    <div class="btrack"><i style="width:${gpct}% ;background:linear-gradient(90deg,#3ddc84,#38e1c6)"></i></div>
+    <p>Breadth reads <b style="color:${bp >= 0 ? "var(--green)" : "var(--red)"}">${bp >= 0 ? "+" : ""}${(bp * 100).toFixed(1)}%</b> — ${ins.greenCount || 0} sectors advancing against ${ins.redCount || 0} declining. Participation ${Math.abs(bp) > 0.3 ? "is broad — the move has legs" : "is narrow — leadership is fragile"}.</p>`;
 
-function setView(view) {
-  state.view = view;
-  document.querySelectorAll(".nav").forEach((btn) => btn.classList.toggle("active", btn.dataset.view === view));
-  document.querySelectorAll(".view").forEach((panel) => panel.classList.toggle("active", panel.id === view));
-  q("#page-title").textContent = titleForView(view);
-}
-
-function leaderDetail(row) {
-  if (!row) return "Waiting for NSE data.";
-  const parts = [
-    `LTP ${fmt(row.last)}`,
-    `change ${fmt(row.change)}`,
-    `Adv ${row.advances || 0}`,
-    `Dec ${row.declines || 0}`,
-  ];
-  return parts.join(" / ");
-}
-
-function renderLeaders(status) {
-  const gain = status.max_gainer;
-  const loss = status.max_loser;
-  q("#max-gain-name").textContent = gain?.symbol || "-";
-  q("#max-gain-change").textContent = pct(gain?.percentChange);
-  q("#max-gain-detail").textContent = leaderDetail(gain);
-  q("#max-loss-name").textContent = loss?.symbol || "-";
-  q("#max-loss-change").textContent = pct(loss?.percentChange);
-  q("#max-loss-detail").textContent = leaderDetail(loss);
-}
-
-function renderMomentum(rows) {
-  const target = q("#momentum-list");
-  if (!rows.length) {
-    target.innerHTML = "<div class=\"empty-state\">No sectoral index data returned yet.</div>";
-    return;
-  }
-  const maxAbs = Math.max(0.1, ...rows.map((row) => Math.abs(Number(row.percentChange || 0))));
-  target.innerHTML = rows.map((row) => {
-    const width = Math.max(2, (Math.abs(Number(row.percentChange || 0)) / maxAbs) * 100);
-    return `
-      <div class="momentum-row">
-        <div class="momentum-name">${row.symbol}</div>
-        <div class="momentum-track">
-          <div class="momentum-bar" style="width:${width}%; background:${heatColor(row.percentChange)}"></div>
-        </div>
-        <strong class="${changeClass(row.percentChange)}">${pct(row.percentChange)}</strong>
-      </div>
-    `;
+  // performance map (diverging bars)
+  const pmax = Math.max(0.5, ...rows.map((r) => Math.abs(r.percentChange || 0)));
+  $("perfMap").innerHTML = [...rows].sort((a, b) => (b.percentChange || 0) - (a.percentChange || 0)).slice(0, 14).map((r) => {
+    const v = r.percentChange || 0, w = Math.abs(v) / pmax * 50;
+    const fill = v >= 0
+      ? `<i style="left:50%;width:${w}%;background:linear-gradient(90deg,#3ddc84,#38e1c6)"></i>`
+      : `<i style="right:50%;width:${w}%;background:#ff6b6b"></i>`;
+    return `<div class="perf-row"><span class="nm">${esc(r.symbol)}</span><span class="bar">${fill}</span><span class="vl ${cls(v)}">${pct(v)}</span></div>`;
   }).join("");
-}
 
-function renderHeatmap(rows) {
-  const target = q("#sector-heatmap");
-  if (!rows.length) {
-    target.innerHTML = "<div class=\"empty-state\">Start streaming to load sector tiles.</div>";
-    return;
-  }
-  target.innerHTML = rows.map((row) => `
-    <article class="sector-tile" style="--tile-color:${heatColor(row.percentChange)}">
-      <strong>${row.symbol}</strong>
-      <div class="tile-change">${pct(row.percentChange)}</div>
-      <span>LTP ${fmt(row.last)} / ${fmt(row.change)} pts</span>
-      <span>Adv ${row.advances || 0} / Dec ${row.declines || 0}</span>
-    </article>
-  `).join("");
-}
-
-function renderTable(rows) {
-  const body = q("#indices-body");
-  if (!rows.length) {
-    body.innerHTML = "<tr><td colspan=\"10\" class=\"empty-state\">No sectors found in the latest NSE response.</td></tr>";
-    return;
-  }
-  body.innerHTML = rows.map((row) => `
-    <tr>
-      <td>${row.symbol}</td>
-      <td>${fmt(row.last)}</td>
-      <td class="${changeClass(row.change)}">${fmt(row.change)}</td>
-      <td class="${changeClass(row.percentChange)}">${pct(row.percentChange)}</td>
-      <td>${fmt(row.open)}</td>
-      <td>${fmt(row.high)}</td>
-      <td>${fmt(row.low)}</td>
-      <td>${row.advances || 0}</td>
-      <td>${row.declines || 0}</td>
-      <td class="${changeClass(row.breadth)}">${fmt(row.breadth, 3)}</td>
-    </tr>
-  `).join("");
-}
-
-function renderStockGroups(groups) {
-  const target = q("#stock-groups");
-  const stockCount = groups.reduce((count, group) => count + (group.stocks || []).length, 0);
-  q("#stock-sector-count").textContent = groups.length || "-";
-  q("#stock-count").textContent = stockCount || "-";
-
-  if (!groups.length) {
-    target.innerHTML = "<div class=\"empty-state\">Start streaming to select top and losing sectors.</div>";
-    return;
-  }
-
-  target.innerHTML = groups.map((group) => {
-    const stocks = group.stocks || [];
-    const tone = group.direction === "gain" ? "gain" : "loss";
-    const groupTitle = group.direction === "gain" ? "Top gain sector" : "Top losing sector";
-    const rows = stocks.length ? stocks.map((stock) => `
-      <tr>
-        <td>
-          <strong>${safe(stock.symbol)}</strong>
-          ${stock.name ? `<span>${safe(stock.name)}</span>` : ""}
-        </td>
-        <td>${fmt(stock.open)}</td>
-        <td>${fmt(stock.current)}</td>
-        <td>${fmt(stock.vwap)}</td>
-        <td class="${changeClass(stock.change)}">${fmt(stock.change)}</td>
-        <td class="${changeClass(stock.percentChange)}">${pct(stock.percentChange)}</td>
-        <td>${fmt(stock.low)} - ${fmt(stock.high)}</td>
-        <td>${fmt(stock.volume, 0)}</td>
-      </tr>
-    `).join("") : "<tr><td colspan=\"8\" class=\"empty-state\">No stock rows returned for this sector.</td></tr>";
-    return `
-      <article class="stock-group ${tone}">
-        <div class="panel-head">
-          <div>
-            <h2>${safe(group.sector)}</h2>
-            <span>${groupTitle}</span>
-          </div>
-          <strong class="${changeClass(group.sectorPercentChange)}">${pct(group.sectorPercentChange)}</strong>
-        </div>
-        ${group.error ? `<div class="empty-state bad">${safe(group.error)}</div>` : `
-          <div class="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>Stock</th><th>Day Open</th><th>Current</th><th>VWAP</th><th>Today Gain</th><th>% Today</th><th>Day Range</th><th>Volume</th>
-                </tr>
-              </thead>
-              <tbody>${rows}</tbody>
-            </table>
-          </div>
-        `}
-      </article>
-    `;
+  // session sparklines (top 4 by |move| with series data)
+  const series = d.series || {};
+  const top4 = [...rows].sort((a, b) => Math.abs(b.percentChange || 0) - Math.abs(a.percentChange || 0)).slice(0, 4);
+  $("sparks").innerHTML = top4.map((r) => {
+    const pts = series[r.symbol] || [];
+    let svg;
+    if (pts.length > 1) {
+      const vs = pts.map((p) => p[1]);
+      const mn = Math.min(...vs), mx = Math.max(...vs), rg = (mx - mn) || 1;
+      const step = 200 / (pts.length - 1);
+      const dAttr = pts.map((p, i) => `${i === 0 ? "M" : "L"}${(i * step).toFixed(1)},${(44 - (p[1] - mn) / rg * 38).toFixed(1)}`).join(" ");
+      const col = (r.percentChange || 0) >= 0 ? "#3ddc84" : "#ff6b6b";
+      svg = `<svg width="100%" height="52" viewBox="0 0 200 52" preserveAspectRatio="none"><path d="${dAttr}" fill="none" stroke="${col}" stroke-width="2"/></svg>`;
+    } else {
+      svg = `<p class="muted" style="font-size:12px">Loading trend…</p>`;
+    }
+    return `<div class="spark"><h5>${esc(r.symbol)}<span class="${cls(r.percentChange)}">${pct(r.percentChange)}</span></h5>${svg}</div>`;
   }).join("");
-}
 
-function renderSectorSelectionRule(rule) {
-  const target = q("#stock-selection-rule");
-  if (!target) return;
-  target.textContent = rule?.label || "NSE Top 2 / Bottom 2";
-}
-
-function tradeSideClass(side) {
-  return side === "BUY" ? "good" : "bad";
-}
-
-function thesisConfigSummary(config, includeAllocation = false) {
-  const entries = Object.entries(config || {});
-  if (!entries.length) return "-";
-  return entries.map(([key, value]) => {
-    const enabled = value?.enabled ? "on" : "off";
-    const allocation = includeAllocation ? ` ${fmt(value?.allocation, 0)}` : "";
-    return `${key} ${enabled}${allocation}`;
-  }).join(" / ");
-}
-
-function renderPaperTrading(paper) {
-  const data = paper || {};
-  const ideas = data.ideas || [];
-  const activeTrades = data.openTrades || data.activeTrades || [];
-  const closedTrades = data.closedTrades || [];
-
-  q("#p-initial").textContent = fmt(data.initialCapital, 0);
-  q("#p-available").textContent = fmt(data.availableCapital, 0);
-  q("#p-allocated").textContent = fmt(data.allocatedCapital, 0);
-  q("#p-unrealized").textContent = fmt(data.unrealizedPnl);
-  q("#p-unrealized").className = changeClass(data.unrealizedPnl);
-  q("#p-realized").textContent = fmt(data.realizedPnl);
-  q("#p-realized").className = changeClass(data.realizedPnl);
-  q("#p-active-count").textContent = data.activeCount ?? "-";
-  q("#p-total-trades").textContent = data.totalTrades ?? "-";
-  q("#p-win-rate").textContent = Number.isFinite(Number(data.winRate)) ? pct(data.winRate) : "-";
-  q("#p-profit-factor").textContent = data.profitFactorLabel || (Number.isFinite(Number(data.profitFactor)) ? fmt(data.profitFactor, 2) : "-");
-  q("#p-saved").textContent = data.persistenceError ? "Save error" : data.lastSavedAt || "-";
-  q("#p-saved").className = data.persistenceError ? "bad" : "";
-  q("#p-idea-count").textContent = data.sessionOpen ? `${ideas.length} ideas` : data.sessionStatus || "Waiting for session";
-  q("#p-closed-count").textContent = `${data.closedCount || 0} closed`;
-  q("#active-allocation-label").textContent = thesisConfigSummary(data.thesisConfig, true);
-
-  q("#paper-ideas-body").innerHTML = data.persistenceError ? `<tr><td colspan="11" class="empty-state bad">${safe(data.persistenceError)}</td></tr>` : ideas.length ? ideas.map((idea) => `
-    <tr class="${idea.ready ? "ready-row" : ""}">
-      <td>
-        <strong>${safe(idea.symbol)}</strong>
-        <span>${safe(idea.sector)}</span>
-      </td>
-      <td class="${tradeSideClass(idea.side)}">${safe(idea.side)}</td>
-      <td>
-        <strong>${safe(idea.thesis)}</strong>
-        <span>${safe(idea.m5?.startedAt || "-")} / O ${fmt(idea.m5?.open)} C ${fmt(idea.m5?.close)}</span>
-      </td>
-      <td>${fmt(idea.quantity, 0)}</td>
-      <td>${fmt(idea.entry)}</td>
-      <td>${fmt(idea.stopLoss)}</td>
-      <td>${fmt(idea.target)}</td>
-      <td>${fmt(idea.rr)}</td>
-      <td class="bad">${fmt(idea.lossIfSl)}</td>
-      <td class="good">${fmt(idea.profitIfTp)}</td>
-      <td><span class="status-pill ${idea.ready ? "ready" : ""}">${safe(idea.status)}</span></td>
-    </tr>
-  `).join("") : `<tr><td colspan="11" class="empty-state">${safe(data.sessionStatus || "Waiting for selected stocks and M5 candles.")}</td></tr>`;
-
-  q("#active-trades-body").innerHTML = activeTrades.length ? activeTrades.map((trade) => `
-    <tr>
-      <td>
-        <strong>${safe(trade.id)}</strong>
-        <span>${safe(trade.entryTime || trade.openedAt)}</span>
-      </td>
-      <td>${safe(trade.symbol)}</td>
-      <td class="${tradeSideClass(trade.side)}">${safe(trade.side)}</td>
-      <td>${safe(trade.thesis)}</td>
-      <td>${fmt(trade.quantity, 0)}</td>
-      <td>${safe(trade.entryTime || trade.openedAt)}</td>
-      <td>${fmt(trade.entry)}</td>
-      <td>${fmt(trade.currentPrice)}</td>
-      <td>${fmt(trade.stopLoss)}</td>
-      <td>${fmt(trade.target)}</td>
-      <td>${fmt(trade.currentRr ?? trade.rr)}</td>
-      <td class="${changeClass(trade.unrealizedPnl)}">${fmt(trade.unrealizedPnl)}</td>
-      <td><button class="close-trade-btn danger" type="button" data-trade-id="${safe(trade.id)}">Close</button></td>
-    </tr>
-  `).join("") : "<tr><td colspan=\"13\" class=\"empty-state\">No active paper trades yet.</td></tr>";
-
-  q("#closed-trades-body").innerHTML = closedTrades.length ? closedTrades.map((trade) => `
-    <tr>
-      <td>${safe(trade.id)}</td>
-      <td>${safe(trade.symbol)}</td>
-      <td class="${tradeSideClass(trade.side)}">${safe(trade.side)}</td>
-      <td>${safe(trade.exitReason)}</td>
-      <td>${fmt(trade.quantity, 0)}</td>
-      <td>${safe(trade.entryTime || trade.openedAt)}</td>
-      <td>${safe(trade.exitTime || trade.closedAt)}</td>
-      <td>${fmt(trade.entry)}</td>
-      <td>${fmt(trade.exitPrice)}</td>
-      <td class="${changeClass(trade.realizedPnl)}">${fmt(trade.realizedPnl)}</td>
-    </tr>
-  `).join("") : "<tr><td colspan=\"10\" class=\"empty-state\">No closed paper trades yet.</td></tr>";
-}
-
-function renderPaperTradeStats(stats) {
-  q("#pt-total").textContent = fmt(stats.total, 0);
-  q("#pt-active").textContent = fmt(stats.active, 0);
-  q("#pt-closed").textContent = fmt(stats.closed, 0);
-  q("#pt-win-rate").textContent = Number.isFinite(Number(stats.winRate)) ? pct(stats.winRate) : "-";
-  q("#pt-pnl").textContent = fmt(stats.totalPnl);
-  q("#pt-pnl").className = changeClass(stats.totalPnl);
-  q("#pt-max-dd").textContent = fmt(stats.maxDrawdown);
-  q("#pt-max-dd").className = stats.maxDrawdown > 0 ? "bad" : "";
-}
-
-function syncPaperTradesControls(today, selectedDate) {
-  const todayButton = q("#paper-trades-today");
-  const allButton = q("#paper-trades-all");
-  const dateInput = q("#paper-trades-date");
-  if (!todayButton || !allButton || !dateInput) return;
-  todayButton.classList.toggle("active", state.paperTradesMode === "today");
-  allButton.classList.toggle("active", state.paperTradesMode === "all");
-  dateInput.value = selectedDate || "";
-  dateInput.max = today || "";
-}
-
-function renderPaperTradesIndex(paper) {
-  const data = paper || {};
-  const allTrades = [...(data.allTrades || [])].sort((left, right) => (
-    tradeTimestamp(right.entryTime || right.openedAt) - tradeTimestamp(left.entryTime || left.openedAt)
-  ));
-  const today = data.dailyReport?.today || data.dailyReport?.date || new Date().toISOString().slice(0, 10);
-  const selectedDate = state.paperTradesMode === "all" ? "" : state.paperTradesDate || today;
-  const trades = selectedDate
-    ? allTrades.filter((trade) => tradeDateKey(trade.entryTime || trade.openedAt) === selectedDate)
-    : allTrades;
-  syncPaperTradesControls(today, selectedDate);
-  renderPaperTradeStats(paperTradeStats(trades));
-  const countSuffix = selectedDate ? ` for ${selectedDate}` : "";
-  q("#paper-trades-count").textContent = trades.length ? `${trades.length} trades${countSuffix}` : `No trades${countSuffix}`;
-  q("#all-paper-trades-body").innerHTML = trades.length ? trades.map((trade) => {
-    const pnl = trade.realizedPnl ?? trade.unrealizedPnl;
-    return `
-      <tr>
-        <td>
-          <strong>${safe(trade.id)}</strong>
-          <span>${safe(trade.status || "ACTIVE")}</span>
-        </td>
-        <td>${safe(trade.symbol)}</td>
-        <td class="${tradeSideClass(trade.side)}">${safe(trade.side)}</td>
-        <td>${safe(trade.thesis)}</td>
-        <td>${formatEntryTime(trade.entryTime || trade.openedAt)}</td>
-        <td>${fmt(trade.entry)}</td>
-        <td>${fmt(trade.stopLoss)}</td>
-        <td>${fmt(trade.target)}</td>
-        <td>${fmt(trade.quantity, 0)}</td>
-        <td>${formatExitTime(trade.exitTime || trade.closedAt)}</td>
-        <td>${safe(exitReason(trade))}</td>
-        <td class="${changeClass(pnl)}">${fmt(pnl)}</td>
-      </tr>
-    `;
-  }).join("") : "<tr><td colspan=\"12\" class=\"empty-state\">No paper trades yet.</td></tr>";
-}
-
-function reportPnlRows(rows, emptyText, colspan = 8) {
-  if (!rows.length) {
-    return `<tr><td colspan="${colspan}" class="empty-state">${emptyText}</td></tr>`;
-  }
-  return rows.map((row) => `
-    <tr>
-      <td>${safe(row.name)}</td>
-      <td class="${changeClass(row.totalPnl)}">${fmt(row.totalPnl)}</td>
-      <td class="${changeClass(row.realizedPnl)}">${fmt(row.realizedPnl)}</td>
-      <td class="${changeClass(row.unrealizedPnl)}">${fmt(row.unrealizedPnl)}</td>
-      <td>${fmt(row.totalTrades, 0)} <span>${fmt(row.closedTrades, 0)} closed / ${fmt(row.openTrades, 0)} open</span></td>
-      <td>${Number.isFinite(Number(row.winRate)) ? pct(row.winRate) : "-"}</td>
-      <td>${safe(row.profitFactorLabel || "-")}</td>
-      <td>${fmt(row.winningTrades, 0)} / ${fmt(row.losingTrades, 0)}</td>
-    </tr>
-  `).join("");
-}
-
-function syncPnlDateControl(report) {
-  const input = q("#paper-pnl-date");
-  if (!input || !report?.date) return;
-  if (report.isAll) {
-    input.value = "";
-    state.pnlMode = "all";
-    state.pnlDate = "all";
-    return;
-  }
-  if (report.today) {
-    input.max = report.today;
-  } else {
-    input.removeAttribute("max");
-  }
-  input.value = report.date;
-  state.pnlMode = report.date === report.today ? "today" : "date";
-  state.pnlDate = report.date;
-}
-
-function renderPaperReport(report, options = {}) {
-  report = report || {};
-  if (options.syncDate !== false) {
-    syncPnlDateControl(report);
-  }
-  q("#r-date").textContent = report.date || "-";
-  q("#r-total-pnl").textContent = fmt(report.totalPnl);
-  q("#r-total-pnl").className = changeClass(report.totalPnl);
-  q("#r-realized-pnl").textContent = fmt(report.realizedPnl);
-  q("#r-realized-pnl").className = changeClass(report.realizedPnl);
-  q("#r-open-pnl").textContent = fmt(report.unrealizedPnl);
-  q("#r-open-pnl").className = changeClass(report.unrealizedPnl);
-  q("#r-total-trades").textContent = report.totalTrades ?? "-";
-  q("#r-win-rate").textContent = Number.isFinite(Number(report.winRate)) ? pct(report.winRate) : "-";
-  q("#r-profit-factor").textContent = report.profitFactorLabel || "-";
-
-  const emptySuffix = report.isAll ? "across all dates" : report.date ? `for ${report.date}` : "for this day";
-  q("#stock-pnl-body").innerHTML = reportPnlRows(report.stockRows || [], `No stock P/L ${emptySuffix}.`);
-  q("#thesis-pnl-body").innerHTML = reportPnlRows(report.thesisRows || [], `No thesis P/L ${emptySuffix}.`);
-  const exitRows = report.exitRows || [];
-  q("#exit-pnl-body").innerHTML = exitRows.length ? exitRows.map((row) => `
-    <tr>
-      <td>${safe(row.name)}</td>
-      <td class="${changeClass(row.realizedPnl)}">${fmt(row.realizedPnl)}</td>
-      <td>${fmt(row.closedTrades, 0)}</td>
-      <td>${Number.isFinite(Number(row.winRate)) ? pct(row.winRate) : "-"}</td>
-      <td>${safe(row.profitFactorLabel || "-")}</td>
-      <td>${fmt(row.winningTrades, 0)} / ${fmt(row.losingTrades, 0)}</td>
-    </tr>
-  `).join("") : `<tr><td colspan="6" class="empty-state">No exits ${emptySuffix}.</td></tr>`;
-}
-
-async function loadPaperReport(dateKey) {
-  const query = dateKey ? `?date=${encodeURIComponent(dateKey)}` : "";
-  const result = await api(`/api/paper-pnl${query}`);
-  renderPaperReport(result.dailyReport || {}, { syncDate: true });
-}
-
-function renderSettings(status) {
-  const source = q("#source-url");
-  const stream = status.price_streaming || {};
-  const clock = status.market_clock || {};
-  const filters = status.paper_trading?.tradeFilters || {};
-  const thesisConfig = status.paper_trading?.thesisConfig || {};
-  source.textContent = status.source_url || "-";
-  source.href = status.source_url || "#";
-  q("#api-url").textContent = status.api_url || "-";
-  q("#stock-api-url").textContent = status.stock_api_url || "-";
-  q("#poll-interval").textContent = `${status.poll_seconds || 0}s`;
-  q("#market-clock").textContent = `${clock.shouldStream ? "Open" : "Closed"} / ${clock.reason || "-"}`;
-  q("#market-clock").className = clock.shouldStream ? "good" : "warn";
-  q("#next-open-at").textContent = clock.nextOpenAt || "-";
-  q("#today-holiday").textContent = clock.isHoliday ? clock.holidayName || "Trading holiday" : "No";
-  q("#today-holiday").className = clock.isHoliday ? "warn" : "good";
-  q("#trade-filters").textContent = `RR > ${fmt(filters.minRrExclusive, 2)} / max ${fmt(filters.dailyStockSlLimit, 0)} SL per stock per day / combined ${fmt(filters.combinedConfirmWindowSeconds, 0)}s / entries until ${filters.entryCutoff || "-"}`;
-  q("#banned-symbols").textContent = (filters.bannedSymbols || status.paper_trading?.bannedSymbols || []).join(" / ") || "-";
-  q("#thesis-config").textContent = thesisConfigSummary(thesisConfig, true);
-  q("#upstox-stream").textContent = stream.enabled
-    ? `${stream.connected ? "Connected" : "Waiting"} / ${stream.mode || "ltpc"}`
-    : "Disabled";
-  q("#upstox-stream").className = stream.enabled && stream.connected ? "good" : stream.enabled ? "warn" : "";
-  q("#upstox-subscription").textContent = `${stream.subscribedSymbols || 0} symbols / ${stream.subscribedKeys || 0} keys`;
-  q("#upstox-last-tick").textContent = stream.lastTickAt || "-";
-  q("#upstox-error").textContent = stream.lastError || "-";
-  q("#upstox-error").className = stream.lastError ? "bad" : "";
-  q("#last-error").textContent = status.last_error || "-";
-  q("#last-error").className = status.last_error ? "bad" : "";
-}
-
-function renderStatus(status) {
-  state.status = status;
-  const rows = status.sector_rows || [];
-  const ok = status.running && !status.last_error;
-  const clock = status.market_clock || {};
-  q("#status-line").textContent = status.last_error
-    ? `NSE stream warning: ${status.last_error}`
-    : `${status.streaming_label} / ${clock.reason || "Market clock"} / ${status.snapshot_time || clock.nextOpenAt || "waiting for NSE tick"}`;
-  q("#status-line").className = status.last_error ? "bad" : "";
-  q("#m-streaming").textContent = status.streaming_label || "-";
-  q("#m-streaming").className = ok ? "good" : status.running ? "warn" : "bad";
-  q("#m-snapshot").textContent = status.snapshot_time || "-";
-  q("#m-success").textContent = status.last_success_at || "-";
-  q("#m-count").textContent = status.fetch_count || 0;
-  q("#m-sectors").textContent = rows.length;
-  q("#m-speed").textContent = `${status.poll_seconds || 0}s`;
-  q("#heatmap-note").textContent = status.streaming_label === "On" ? "Streaming on" : "Streaming off";
-
-  renderLeaders(status);
-  renderMomentum(rows);
-  renderHeatmap(rows);
-  renderTable(rows);
-  renderSectorSelectionRule(status.sector_selection_rule);
-  renderStockGroups(status.sector_stock_groups || []);
-  renderPaperTrading(status.paper_trading || {});
-  renderPaperTradesIndex(status.paper_trading || {});
-  const liveReport = status.paper_trading?.dailyReport || {};
-  if (state.pnlMode !== "all" && (!state.pnlDate || state.pnlDate === liveReport.date)) {
-    renderPaperReport(liveReport);
-  }
-  renderSettings(status);
-}
-
-async function refresh() {
-  const status = await api("/api/status");
-  renderStatus(status);
-}
-
-async function command(path) {
-  const result = await api(path, { method: "POST" });
-  renderStatus(result.status);
-}
-
-async function closePaperTrade(tradeId) {
-  const result = await api("/api/paper-trades/close", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ trade_id: tradeId }),
-  });
-  renderStatus(result.status);
-}
-
-document.querySelectorAll(".nav").forEach((btn) => {
-  btn.addEventListener("click", () => setView(btn.dataset.view));
-});
-
-applyTheme(state.theme);
-q("#theme-toggle").addEventListener("click", () => {
-  applyTheme(state.theme === "dark" ? "light" : "dark");
-});
-q("#start-btn").addEventListener("click", () => command("/api/start").catch((err) => {
-  q("#status-line").textContent = err.message;
-}));
-q("#stop-btn").addEventListener("click", () => command("/api/stop").catch((err) => {
-  q("#status-line").textContent = err.message;
-}));
-q("#refresh-btn").addEventListener("click", () => command("/api/refresh").catch((err) => {
-  q("#status-line").textContent = err.message;
-}));
-q("#paper-pnl-date").addEventListener("change", (event) => {
-  const selectedDate = event.target.value;
-  state.pnlMode = "date";
-  state.pnlDate = selectedDate;
-  loadPaperReport(selectedDate).catch((err) => {
-    q("#status-line").textContent = err.message;
-  });
-});
-q("#paper-pnl-today").addEventListener("click", () => {
-  const today = state.status?.paper_trading?.dailyReport?.date || "";
-  state.pnlMode = "today";
-  state.pnlDate = today || null;
-  if (today) {
-    renderPaperReport(state.status.paper_trading.dailyReport);
-  } else {
-    loadPaperReport("").catch((err) => {
-      q("#status-line").textContent = err.message;
+  // AI briefings
+  const briefs = d.briefings || [];
+  $("briefings").innerHTML = briefs.length ? [...briefs].reverse().map((b) => renderBrief(b.text, b.at)).join("") : `<p class="muted" style="font-size:13px">No briefings yet today.</p>`;
+  const bb = $("btnBrief");
+  if (bb && !bb.dataset.wired) {
+    bb.dataset.wired = "1";
+    bb.addEventListener("click", async () => {
+      bb.textContent = "Generating…"; bb.disabled = true;
+      try { await fetch("/api/brief", { method: "POST" }); await poll(); }
+      catch {}
+      bb.textContent = "Generate now"; bb.disabled = false;
     });
   }
-});
-q("#paper-pnl-all").addEventListener("click", () => {
-  state.pnlMode = "all";
-  state.pnlDate = "all";
-  loadPaperReport("all").catch((err) => {
-    q("#status-line").textContent = err.message;
-  });
-});
-q("#paper-trades-today").addEventListener("click", () => {
-  state.paperTradesMode = "today";
-  state.paperTradesDate = null;
-  renderPaperTradesIndex(state.status?.paper_trading || {});
-});
-q("#paper-trades-all").addEventListener("click", () => {
-  state.paperTradesMode = "all";
-  state.paperTradesDate = null;
-  renderPaperTradesIndex(state.status?.paper_trading || {});
-});
-q("#paper-trades-date").addEventListener("change", (event) => {
-  state.paperTradesMode = "date";
-  state.paperTradesDate = event.target.value || null;
-  renderPaperTradesIndex(state.status?.paper_trading || {});
-});
 
-document.addEventListener("click", (event) => {
-  const button = event.target?.closest?.(".close-trade-btn");
-  if (!button) return;
-  const tradeId = button.dataset.tradeId;
-  button.disabled = true;
-  button.textContent = "Closing...";
-  closePaperTrade(tradeId).catch((err) => {
-    q("#status-line").textContent = err.message;
-    button.disabled = false;
-    button.textContent = "Close";
-  });
-});
+  // system status panel (product view — no internals)
+  const m = d.mcp || {};
+  const ms = d.mcp_snapshot || {};
+  const liveFeed = d.running && (d.market_clock || {}).shouldStream !== false;
+  $("mcpBox").innerHTML = `
+    <div class="kv"><span>Market data</span><b>${liveFeed ? "● streaming" : "○ paused"}</b></div>
+    <div class="kv"><span>Analytics engine</span><b>● active</b></div>
+    <div class="kv"><span>AI analyst</span><b>${(d.chat || {}).online ? "● online" : "○ resting"}</b></div>
+    <div class="kv"><span>Last sync</span><b>${ms.at || d.last_success_at || "—"}</b></div>`;
 
-refresh().catch((err) => {
-  q("#status-line").textContent = err.message;
-});
-setInterval(() => refresh().catch(() => {}), 5000);
+  // global markets (world indices, BTC, gold…)
+  const g = d.global || {};
+  const gitems = g.items || [];
+  $("globalAt").textContent = g.at ? `· as of ${esc(g.at)}` : g.error ? "· updating…" : "";
+  $("globalGrid").innerHTML = gitems.map((x) =>
+    `<div class="gcard"><small>${esc(x.label)}</small><b>${esc(fmtPrice(x))}</b><span class="${cls(x.dayPct)}">${x.dayPct == null ? "—" : `${x.dayPct >= 0 ? "+" : ""}${x.dayPct.toFixed(2)}%`}</span></div>`
+  ).join("") || `<p class="muted">World markets loading…</p>`;
+
+  // levels in play — full day-range anatomy for trade planning
+  const lvl = (ins.sectors || []).filter((s) => s.rangePos != null && s.high != null && s.low != null)
+    .sort((a, b) => Math.abs((b.percentChange || 0)) - Math.abs((a.percentChange || 0))).slice(0, 8);
+  $("levelsBox").innerHTML = lvl.map((s) => {
+    const lo = s.low, hi = s.high, last = s.last, op = s.open;
+    const p = Math.round(s.rangePos * 100);
+    const oPos = op != null && hi > lo ? Math.min(100, Math.max(0, (op - lo) / (hi - lo) * 100)) : null;
+    const offHigh = ((hi - last) / hi * 100).toFixed(1);
+    const offLow = ((last - lo) / lo * 100).toFixed(1);
+    const note = p >= 80 ? "hugging highs" : p <= 20 ? "near day lows" : "mid-range";
+    const tone = p >= 80 ? "up" : p <= 20 ? "down" : "";
+    const loX = Math.min(p, oPos == null ? p : Math.round(oPos));
+    const hiX = Math.max(p, oPos == null ? p : Math.round(oPos));
+    return `<div class="lvl-row"><span class="nm">${esc(s.symbol)} · <b class="${cls(s.percentChange)}">${pct(s.percentChange)}</b></span>`
+      + `<span class="lvl-chart"><span class="lvl-bar"><i class="zone" style="left:${loX}%;width:${Math.max(hiX - loX, 1.5)}%"></i>`
+      + (oPos == null ? "" : `<i class="open" style="left:calc(${Math.round(oPos)}% - 1px)"></i>`)
+      + `<i class="dot" style="left:calc(${p}% - 2px)"></i></span>`
+      + `<span class="lvl-scale"><em>L ₹${inr(lo)}</em><em>₹${inr(last)}</em><em>H ₹${inr(hi)}</em></span></span>`
+      + `<span class="lvl-note"><b class="${tone}">${note}</b> · ${offHigh}% off high · ${offLow}% off low</span></div>`;
+  }).join("") || `<p class="muted">Levels loading…</p>`;
+
+  // latest AI briefing docked in the regime box
+  const allBriefs = d.briefings || [];
+  const hb = $("heroBrief");
+  const latest = allBriefs.length ? allBriefs[allBriefs.length - 1] : null;
+  if (latest && latest.text) {
+    hb.hidden = false;
+    hb.innerHTML = renderBrief(latest.text, latest.at);
+  } else {
+    hb.hidden = true;
+    hb.innerHTML = "";
+  }
+  const c = d.chat || {};
+  const cs = $("chatStatus");
+  if (c.online) {
+    cs.style.display = "";
+    cs.textContent = "● online";
+  } else {
+    cs.style.display = "none";
+  }
+  $("chatProv").textContent = "Answers cite live market numbers.";
+}
+
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+
+function renderBrief(text, at) {
+  const lines = String(text || "").split("\n").map((l) => l.trim()).filter(Boolean);
+  let h = "";
+  const items = [];
+  let outlook = "";
+  for (const ln of lines) {
+    if (/^headline\s*:/i.test(ln)) h = esc(ln.replace(/^headline\s*:/i, "").trim());
+    else if (/^outlook\s*:/i.test(ln)) outlook = esc(ln.replace(/^outlook\s*:/i, "").trim());
+    else if (/^[-•]/.test(ln)) items.push(`<li>${esc(ln.replace(/^[-•]\s*/, ""))}</li>`);
+    else items.push(`<li>${esc(ln)}</li>`);
+  }
+  return `<div class="brief"><time>${esc(at || "")}</time>`
+    + (h ? `<div class="b-head">${h}</div>` : "")
+    + (items.length ? `<ul>${items.join("")}</ul>` : "")
+    + (outlook ? `<div class="b-out">${outlook}</div>` : "") + `</div>`;
+}
+
+/* ---------- visits (one count per session) ---------- */
+(function visits() {
+  const el = $("visitsProp");
+  if (!el) return;
+  let counted = null;
+  try { counted = sessionStorage.getItem("nse-counted"); } catch { counted = "1"; }
+  fetch(counted ? "/api/visits" : "/api/visit", { method: counted ? "GET" : "POST" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      if (d && typeof d.count === "number") {
+        const s = d.count === 1 ? "visit" : "visits";
+        el.textContent = `Property of Akshay Patil · ${d.count.toLocaleString("en-IN")} ${s}`;
+        try { sessionStorage.setItem("nse-counted", "1"); } catch {}
+      }
+    })
+    .catch(() => {});
+})();
+
+/* ---------- chat ---------- */
+const CHIPS = [
+  "Which sector has the strongest momentum right now?",
+  "Is market breadth confirming the move?",
+  "What is the current market regime?",
+  "Show me the weakest sectors and why",
+];
+$("chatChips").innerHTML = CHIPS.map((q) => `<button type="button">${esc(q)}</button>`).join("");
+document.querySelectorAll("#chatChips button").forEach((b) => b.addEventListener("click", () => { $("chatInput").value = b.textContent; send(); }));
+
+function bubble(role, html) {
+  $("chatEmpty")?.remove();
+  const d = document.createElement("div");
+  d.className = role === "user" ? "msg user" : "msg ai";
+  if (role === "user") d.textContent = html; else d.innerHTML = html;
+  $("chatMsgs").appendChild(d);
+  $("chatBox").scrollTo({ top: $("chatBox").scrollHeight, behavior: "smooth" });
+}
+function md(t) {
+  let h = esc(t);
+  h = h.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  const lines = h.split("\n");
+  let out = "", inList = false;
+  for (const ln of lines) {
+    if (/^\s*-\s+/.test(ln)) {
+      if (!inList) { out += "<ul>"; inList = true; }
+      out += `<li>${ln.replace(/^\s*-\s+/, "")}</li>`;
+    } else {
+      if (inList) { out += "</ul>"; inList = false; }
+      out += ln.trim() ? `<p style="margin:0 0 6px">${ln}</p>` : "";
+    }
+  }
+  if (inList) out += "</ul>";
+  return out;
+}
+async function send() {
+  const q = $("chatInput").value.trim();
+  if (!q || S.chatBusy) return;
+  S.chatBusy = true;
+  $("chatInput").value = "";
+  bubble("user", q);
+  const ty = document.createElement("div");
+  ty.className = "msg ai typing";
+  ty.innerHTML = "<i></i><i></i><i></i>";
+  $("chatMsgs").appendChild(ty);
+  $("chatBox").scrollTo({ top: $("chatBox").scrollHeight });
+  try {
+    const r = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: q }) });
+    const d = await r.json();
+    ty.remove();
+    if (d.ok) bubble("ai", md(d.answer) + (d.mcp_symbols && d.mcp_symbols.length ? `<p style="color:var(--faint);font-size:11px;margin:8px 0 0">Based on live data for ${d.mcp_symbols.map(esc).join(", ")}</p>` : ""));
+    else { const e = document.createElement("div"); e.className = "err"; e.textContent = d.error || "Ask AI unavailable."; $("chatMsgs").appendChild(e); }
+  } catch {
+    ty.remove();
+    const e = document.createElement("div"); e.className = "err"; e.textContent = "Network error reaching Ask AI.";
+    $("chatMsgs").appendChild(e);
+  }
+  S.chatBusy = false;
+  $("chatBox").scrollTo({ top: $("chatBox").scrollHeight, behavior: "smooth" });
+}
+$("chatForm").addEventListener("submit", (e) => { e.preventDefault(); send(); });
+
+/* floating assistant */
+const fab = $("chatFab"), floatBox = $("chatFloat");
+if (fab && floatBox) {
+  fab.addEventListener("click", () => {
+    floatBox.hidden = !floatBox.hidden;
+    if (!floatBox.hidden) { setTimeout(() => $("chatInput").focus(), 50); poll(); }
+  });
+  $("chatClose").addEventListener("click", () => { floatBox.hidden = true; });
+}
+
+poll();
+S.timer = setInterval(poll, 2000);

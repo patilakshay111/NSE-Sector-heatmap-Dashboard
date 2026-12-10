@@ -8,3 +8,5 @@ venv/
 data/
 data/paper_trading_state.json
 data/paper_trading_state.tmp
+.env
+.env.local

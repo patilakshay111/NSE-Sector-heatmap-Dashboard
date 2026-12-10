@@ -1,329 +1,156 @@
-<!doctype html>
-<html lang="en">
+<!DOCTYPE html>
+<html lang="en" data-theme="terminal">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="author" content="Akshay Patil">
-  <title>NSE Heatmap Dashboard by Akshay Patil</title>
-  <link rel="icon" type="image/png" href="/static/assets/app-icon.png">
-  <link rel="apple-touch-icon" href="/static/assets/app-icon.png">
-  <script>
-    (function () {
-      var theme = localStorage.getItem("theme");
-      if (!theme && window.matchMedia("(prefers-color-scheme: dark)").matches) theme = "dark";
-      if (theme === "dark") document.documentElement.dataset.theme = "dark";
-    }());
-  </script>
-  <link rel="stylesheet" href="/static/styles.css">
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>NSE AI Insights — Live Sector Intelligence</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <aside class="sidebar">
-    <div class="brand">
-      <img class="brand-mark" src="/static/assets/app-icon.png" alt="NSE Heatmap app icon">
+<div class="bg-grid" aria-hidden="true"></div>
+<div class="bg-glow" aria-hidden="true"></div>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark">N<span>▲</span></div>
+    <div>
+      <strong>NSE AI Insights</strong>
+      <small>Live sector intelligence</small>
+    </div>
+  </div>
+  <nav id="nav">
+    <button data-view="overview" class="active">Overview</button>
+    <button data-view="heatmap">Heatmap</button>
+    <button data-view="sectors">Sectors</button>
+    <button data-view="insights">Insights</button>
+  </nav>
+  <div class="top-right">
+    <div class="live-pill" id="livePill"><span class="dot"></span><span id="liveText">Connecting…</span></div>
+    <div class="themes" role="group" aria-label="Theme">
+      <button data-theme="terminal" title="Dark">◑</button>
+      <button data-theme="blush" title="Light">◐</button>
+    </div>
+  </div>
+</header>
+<div class="subbar">
+  <span id="clockLine" class="mono-dim">—</span>
+  <span class="regime-mini" id="regimeMini">REGIME · —</span>
+  <span class="prop" id="visitsProp">Property of Akshay Patil</span>
+</div>
+
+<main>
+  <div class="tape" aria-hidden="true"><div class="tape-track" id="tapeTrack"></div></div>
+
+  <!-- OVERVIEW -->
+  <section class="view active" id="view-overview">
+    <div class="hero-band">
       <div>
-        <strong>NSE Heatmap</strong>
-        <span>Sector stream monitor</span>
+        <small>MARKET REGIME · AI READ</small>
+        <strong id="regimeName">—</strong>
+      </div>
+      <div class="conf"><span id="regimeConf">—</span><div class="confbar"><i id="regimeBar"></i></div></div>
+      <div class="hero-brief" id="heroBrief" hidden></div>
+    </div>
+    <div class="cards" id="statCards"></div>
+    <h2 class="sect">World markets <span class="muted" id="globalAt"></span></h2>
+    <div class="global-grid" id="globalGrid"></div>
+    <h2 class="sect">Levels in play <span class="muted">day-range positioning for trade planning</span></h2>
+    <div class="panel"><div id="levelsBox"></div></div>
+    <h2 class="sect">Insight Feed <span class="live-tag">auto</span></h2>
+    <div class="feed" id="feed"></div>
+  </section>
+
+  <!-- HEATMAP -->
+  <section class="view" id="view-heatmap">
+    <div class="hm-head">
+      <h2 class="sect">Live Sector Heatmap</h2>
+      <span class="live-tag" id="hmStream">streaming</span>
+    </div>
+    <div class="heatmap" id="heatmap"></div>
+  </section>
+
+  <!-- SECTORS -->
+  <section class="view" id="view-sectors">
+    <h2 class="sect">All Sectors <span class="muted" id="sectorCount"></span></h2>
+    <div class="chips" id="screenChips">
+      <button class="on" data-screen="all">All</button>
+      <button data-screen="leaders">▲ Leaders</button>
+      <button data-screen="laggards">▼ Laggards</button>
+      <button data-screen="signal">◆ High signal</button>
+    </div>
+    <div class="table-wrap"><table class="sectable" id="sectorTable">
+      <thead><tr><th>Sector</th><th>Last</th><th>Chg%</th><th>Adv</th><th>Dec</th><th>Range pos</th><th>Signal</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <h2 class="sect">Top Movers — Stocks</h2>
+    <div id="stockGroups"></div>
+  </section>
+
+  <!-- INSIGHTS -->
+  <section class="view" id="view-insights">
+    <div class="grid2">
+      <div class="panel">
+        <h2 class="sect">Momentum Leaders</h2>
+        <div id="leaders"></div>
+      </div>
+      <div class="panel">
+        <h2 class="sect">Weak Pockets</h2>
+        <div id="laggards"></div>
       </div>
     </div>
-    <nav>
-      <button class="nav active" data-view="dashboard">Market Overview</button>
-      <button class="nav" data-view="heatmap">Heatmap</button>
-      <button class="nav" data-view="indices">Sector Indices</button>
-      <button class="nav" data-view="sector-stocks">Sector Stocks</button>
-      <div class="nav-separator"></div>
-      <button class="nav" data-view="paper-dashboard">Equity Paper</button>
-      <button class="nav" data-view="paper-trades">Equity Trades</button>
-      <button class="nav" data-view="paper-pnl">Equity P&L</button>
-      <div class="nav-separator"></div>
-      <button class="nav" data-view="settings">Settings</button>
-    </nav>
-    <div class="owner-mark">Property of Akshay Patil</div>
-  </aside>
-
-  <main>
-    <header class="topbar">
-      <div>
-        <h1 id="page-title">Market Overview</h1>
-        <p id="status-line">Loading NSE stream...</p>
-      </div>
-      <div class="actions">
-        <button id="theme-toggle" class="ghost" type="button" aria-pressed="false">Dark Mode</button>
-        <button id="refresh-btn" class="ghost" type="button">Refresh Now</button>
-        <button id="stop-btn" class="danger" type="button">Stop</button>
-        <button id="start-btn" class="primary" type="button">Start Streaming</button>
-      </div>
-    </header>
-
-    <section id="dashboard" class="view active">
-      <div class="metric-grid">
-        <article class="metric"><span>Streaming</span><strong id="m-streaming">-</strong></article>
-        <article class="metric"><span>Last NSE Tick</span><strong id="m-snapshot">-</strong></article>
-        <article class="metric"><span>Last Success</span><strong id="m-success">-</strong></article>
-        <article class="metric"><span>Refreshes</span><strong id="m-count">-</strong></article>
-        <article class="metric"><span>Sectors</span><strong id="m-sectors">-</strong></article>
-        <article class="metric"><span>Poll Speed</span><strong id="m-speed">-</strong></article>
-      </div>
-
-      <div class="paper-summary source-summary">
-        <article class="metric"><span>Stock Selection</span><strong>NSE sectors & stocks</strong></article>
-        <article class="metric"><span>Trade Management</span><strong>Upstox websocket</strong></article>
-        <article class="metric"><span>SL/TP/P&L</span><strong>Upstox live ticks</strong></article>
-      </div>
-
-      <div class="leader-grid">
-        <article class="leader gain">
-          <span>Max Gained Sector</span>
-          <strong id="max-gain-name">-</strong>
-          <div class="leader-value good" id="max-gain-change">-</div>
-          <p id="max-gain-detail">Waiting for NSE data.</p>
-        </article>
-        <article class="leader loss">
-          <span>Max Loss Sector</span>
-          <strong id="max-loss-name">-</strong>
-          <div class="leader-value bad" id="max-loss-change">-</div>
-          <p id="max-loss-detail">Waiting for NSE data.</p>
-        </article>
-      </div>
-
-      <div class="panel dashboard-panel">
-        <div class="panel-head">
-          <h2>Sector Momentum</h2>
-        </div>
-        <div id="momentum-list" class="momentum-list"></div>
-      </div>
-    </section>
-
-    <section id="heatmap" class="view">
+    <div class="grid2">
       <div class="panel">
-        <div class="panel-head">
-          <h2>Live Sector Heatmap</h2>
-          <span id="heatmap-note">Streaming on</span>
-        </div>
-        <div id="sector-heatmap" class="sector-heatmap"></div>
+        <h2 class="sect">Market Breadth</h2>
+        <div class="breadth" id="breadthBox"></div>
       </div>
-    </section>
-
-    <section id="indices" class="view">
       <div class="panel">
-        <div class="panel-head">
-          <h2>Sectoral Indices</h2>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th>Sector</th><th>LTP</th><th>Change</th><th>% Change</th><th>Open</th><th>High</th><th>Low</th><th>Adv</th><th>Dec</th><th>Breadth</th>
-            </tr>
-          </thead>
-          <tbody id="indices-body"></tbody>
-        </table>
+        <h2 class="sect">Performance Map</h2>
+        <div id="perfMap"></div>
       </div>
-    </section>
-
-    <section id="sector-stocks" class="view">
-      <div class="stock-summary">
-        <article class="metric"><span>Selected Sectors</span><strong id="stock-sector-count">-</strong></article>
-        <article class="metric"><span>Stocks Shown</span><strong id="stock-count">-</strong></article>
-        <article class="metric"><span>Selection Rule</span><strong id="stock-selection-rule">NSE Top 2 / Bottom 2</strong></article>
-      </div>
-      <div id="stock-groups" class="stock-groups"></div>
-    </section>
-
-    <section id="paper-dashboard" class="view">
-      <div class="paper-summary">
-        <article class="metric"><span>Initial Capital</span><strong id="p-initial">-</strong></article>
-        <article class="metric"><span>Available</span><strong id="p-available">-</strong></article>
-        <article class="metric"><span>Allocated</span><strong id="p-allocated">-</strong></article>
-        <article class="metric"><span>Unrealized P/L</span><strong id="p-unrealized">-</strong></article>
-        <article class="metric"><span>Realized P/L</span><strong id="p-realized">-</strong></article>
-        <article class="metric"><span>Active Trades</span><strong id="p-active-count">-</strong></article>
-        <article class="metric"><span>Total Trades</span><strong id="p-total-trades">-</strong></article>
-        <article class="metric"><span>Win Rate</span><strong id="p-win-rate">-</strong></article>
-        <article class="metric"><span>PF</span><strong id="p-profit-factor">-</strong></article>
-        <article class="metric"><span>Last Saved</span><strong id="p-saved">-</strong></article>
-      </div>
-
-      <div class="panel paper-panel">
-        <div class="panel-head">
-          <h2>Trade Ideas</h2>
-          <span id="p-idea-count">-</span>
-        </div>
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Stock</th><th>Side</th><th>Thesis</th><th>Qty</th><th>Entry</th><th>SL</th><th>TP</th><th>RR</th><th>Loss if SL</th><th>Profit if TP</th><th>Status</th>
-              </tr>
-            </thead>
-            <tbody id="paper-ideas-body"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="panel paper-panel">
-        <div class="panel-head">
-          <h2>Active Trades</h2>
-          <span id="active-allocation-label">vwap on 50,000 / fib on 50,000 / combined off 50,000</span>
-        </div>
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Trade</th><th>Stock</th><th>Side</th><th>Thesis</th><th>Qty</th><th>Entry Time</th><th>Entry</th><th>Current</th><th>SL</th><th>TP</th><th>Current RR</th><th>P/L</th><th>Action</th>
-              </tr>
-            </thead>
-            <tbody id="active-trades-body"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="panel paper-panel">
-        <div class="panel-head">
-          <h2>Closed Trades</h2>
-          <span id="p-closed-count">-</span>
-        </div>
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Trade</th><th>Stock</th><th>Side</th><th>Exit</th><th>Qty</th><th>Entry Time</th><th>Exit Time</th><th>Entry</th><th>Exit Price</th><th>Realized P/L</th>
-              </tr>
-            </thead>
-            <tbody id="closed-trades-body"></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <section id="paper-trades" class="view">
-      <div class="panel report-toolbar">
-        <button id="paper-trades-today" type="button">Today</button>
-        <button id="paper-trades-all" type="button">All</button>
-        <label for="paper-trades-date">
-          <span>Trade Day</span>
-          <input id="paper-trades-date" type="date">
-        </label>
-      </div>
-
-      <div class="paper-summary">
-        <article class="metric"><span>Total Trades</span><strong id="pt-total">-</strong></article>
-        <article class="metric"><span>Active</span><strong id="pt-active">-</strong></article>
-        <article class="metric"><span>Closed</span><strong id="pt-closed">-</strong></article>
-        <article class="metric"><span>Win Rate</span><strong id="pt-win-rate">-</strong></article>
-        <article class="metric"><span>Total P/L</span><strong id="pt-pnl">-</strong></article>
-        <article class="metric"><span>Max DD</span><strong id="pt-max-dd">-</strong></article>
-      </div>
-
-      <div class="panel paper-panel">
-        <div class="panel-head">
-          <h2>Paper Trades</h2>
-          <span id="paper-trades-count">-</span>
-        </div>
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Trade</th><th>Stock</th><th>Side</th><th>Thesis</th><th>Entry Time</th><th>Entry Price</th><th>SL</th><th>TP</th><th>Qty</th><th>Exit Time</th><th>Exit Reason</th><th>P/L</th>
-              </tr>
-            </thead>
-            <tbody id="all-paper-trades-body"></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <section id="paper-pnl" class="view">
-      <div class="panel report-toolbar">
-        <label for="paper-pnl-date">
-          <span>Report Day</span>
-          <input id="paper-pnl-date" type="date">
-        </label>
-        <button id="paper-pnl-today" type="button">Today</button>
-        <button id="paper-pnl-all" type="button">All</button>
-      </div>
-
-      <div class="paper-summary">
-        <article class="metric"><span>Report Date</span><strong id="r-date">-</strong></article>
-        <article class="metric"><span>Day P/L</span><strong id="r-total-pnl">-</strong></article>
-        <article class="metric"><span>Realized P/L</span><strong id="r-realized-pnl">-</strong></article>
-        <article class="metric"><span>Open P/L</span><strong id="r-open-pnl">-</strong></article>
-        <article class="metric"><span>Total Trades</span><strong id="r-total-trades">-</strong></article>
-        <article class="metric"><span>Win Rate</span><strong id="r-win-rate">-</strong></article>
-        <article class="metric"><span>PF</span><strong id="r-profit-factor">-</strong></article>
-      </div>
-
-      <div class="report-grid">
-        <div class="panel report-panel">
-          <div class="panel-head">
-            <h2>Stock Wise PnL</h2>
-          </div>
-          <div class="table-scroll">
-            <table>
-              <thead>
-                <tr><th>Stock</th><th>Total P/L</th><th>Realized</th><th>Open</th><th>Trades</th><th>Win Rate</th><th>PF</th><th>W/L</th></tr>
-              </thead>
-              <tbody id="stock-pnl-body"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="panel report-panel">
-          <div class="panel-head">
-            <h2>PnL Per Thesis</h2>
-          </div>
-          <div class="table-scroll">
-            <table>
-              <thead>
-                <tr><th>Thesis</th><th>Total P/L</th><th>Realized</th><th>Open</th><th>Trades</th><th>Win Rate</th><th>PF</th><th>W/L</th></tr>
-              </thead>
-              <tbody id="thesis-pnl-body"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="panel report-panel report-wide">
-          <div class="panel-head">
-            <h2>Exit Breakdown</h2>
-          </div>
-          <div class="table-scroll">
-            <table>
-              <thead>
-                <tr><th>Exit</th><th>Realized P/L</th><th>Trades</th><th>Win Rate</th><th>PF</th><th>W/L</th></tr>
-              </thead>
-              <tbody id="exit-pnl-body"></tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section id="settings" class="view">
+    </div>
+    <h2 class="sect">Session Trend <span class="muted">live intraday path</span></h2>
+    <div class="panel"><div id="sparks" class="sparks"></div></div>
+    <div class="grid2">
       <div class="panel">
-        <div class="panel-head">
-          <h2>Feed Settings</h2>
-        </div>
-        <div class="settings-list">
-          <div><span>Source Page</span><a id="source-url" href="#" target="_blank" rel="noreferrer">-</a></div>
-          <div><span>API Endpoint</span><strong id="api-url">-</strong></div>
-          <div><span>Stock Endpoint</span><strong id="stock-api-url">-</strong></div>
-          <div><span>Poll Interval</span><strong id="poll-interval">-</strong></div>
-          <div><span>Market Clock</span><strong id="market-clock">-</strong></div>
-          <div><span>Next Open</span><strong id="next-open-at">-</strong></div>
-          <div><span>Today Holiday</span><strong id="today-holiday">-</strong></div>
-          <div><span>Trade Filters</span><strong id="trade-filters">RR &gt; 2 / max 3 SL per stock</strong></div>
-          <div><span>Banned Symbols</span><strong id="banned-symbols">SAREGAMA / COFORGE</strong></div>
-          <div><span>Thesis Config</span><strong id="thesis-config">vwap on 50,000 / fib on 50,000 / combined off 50,000</strong></div>
-          <div><span>Stock Selection</span><strong id="stock-selection-source">NSE sector heatmap and constituents</strong></div>
-          <div><span>Trade Management</span><strong id="trade-management-source">Upstox websocket for P&L, SL, TP, manual close price</strong></div>
-          <div><span>Upstox Stream</span><strong id="upstox-stream">-</strong></div>
-          <div><span>Upstox Subscription</span><strong id="upstox-subscription">-</strong></div>
-          <div><span>Upstox Last Tick</span><strong id="upstox-last-tick">-</strong></div>
-          <div><span>Upstox Error</span><strong id="upstox-error">-</strong></div>
-          <div><span>Last Error</span><strong id="last-error">-</strong></div>
-        </div>
+        <h2 class="sect">Platform</h2>
+        <div id="mcpBox"></div>
       </div>
-    </section>
-  </main>
+      <div class="panel">
+        <h2 class="sect">AI Briefings</h2>
+        <button class="btn ghost" id="btnBrief" style="margin-bottom:12px">Generate now</button>
+        <div id="briefings"></div>
+      </div>
+    </div>
+  </section>
+</main>
 
-  <script src="/static/app.js"></script>
+<button id="chatFab" aria-label="Ask Anubhav, your AI trading assistant">
+  <span class="fab-glyph">✦</span><span class="fab-text">Ask Anubhav</span>
+</button>
+<div id="chatFloat" class="chat-float" hidden>
+  <div class="chat-shell">
+    <div class="chat-head">
+      <div class="anubhav"><span class="ava">A</span><div><strong>Ask Anubhav</strong><small id="chatProv">Your AI trading assistant · answers cite live market numbers.</small></div></div>
+      <div class="chat-head-right"><span class="live-tag" id="chatStatus">—</span><button id="chatClose" aria-label="Close chat">✕</button></div>
+    </div>
+    <div class="chat-box" id="chatBox">
+      <div class="chat-empty" id="chatEmpty">
+        <div class="chat-empty-title">NAMASTE, I AM ANUBHAV</div>
+        <p>Your AI trading assistant — ask about sectors, momentum, breadth, global cues.</p>
+        <div class="chips" id="chatChips"></div>
+      </div>
+      <div id="chatMsgs"></div>
+    </div>
+    <form class="chat-form" id="chatForm">
+      <span class="prompt">❯</span>
+      <input id="chatInput" placeholder="Ask Anubhav anything…" autocomplete="off" />
+      <button type="submit">Ask ↑</button>
+    </form>
+  </div>
+</div>
+<script src="/static/app.js"></script>
 </body>
 </html>
