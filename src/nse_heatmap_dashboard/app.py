@@ -674,6 +674,9 @@ def build_insights(sector_rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- Ask-AI (Groq primary, Gemini fallback, REST only)
 
+_BROWSER_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"}
+
+
 def _groq_chat(system: str, user: str, max_tokens: int = 700) -> str | None:
     if not GROQ_API_KEY:
         return None
@@ -681,13 +684,22 @@ def _groq_chat(system: str, user: str, max_tokens: int = 700) -> str | None:
                        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                        "temperature": 0.3, "max_tokens": max_tokens}).encode("utf-8")
     req = request.Request("https://api.groq.com/openai/v1/chat/completions", data=body,
-                          headers={"Content-Type": "application/json", "Authorization": f"Bearer {GROQ_API_KEY}"},
+                          headers={"Content-Type": "application/json", "Authorization": f"Bearer {GROQ_API_KEY}",
+                                   **_BROWSER_UA},
                           method="POST")
     try:
         with request.urlopen(req, timeout=45) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         return str(payload["choices"][0]["message"]["content"]).strip()
-    except Exception:
+    except error.HTTPError as exc:
+        try:
+            detail = exc.read().decode("utf-8", "replace")[:200]
+        except Exception:
+            detail = ""
+        print(f"[ask-ai] Groq HTTP {exc.code}: {detail}", flush=True)
+        return None
+    except Exception as exc:  # noqa: BLE001
+        print(f"[ask-ai] Groq error: {type(exc).__name__}", flush=True)
         return None
 
 
@@ -698,13 +710,21 @@ def _gemini_chat(system: str, user: str, max_tokens: int = 700) -> str | None:
     body = json.dumps({"system_instruction": {"parts": [{"text": system}]},
                        "contents": [{"role": "user", "parts": [{"text": user}]}],
                        "generationConfig": {"temperature": 0.3, "maxOutputTokens": max_tokens}}).encode("utf-8")
-    req = request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+    req = request.Request(url, data=body, headers={"Content-Type": "application/json", **_BROWSER_UA}, method="POST")
     try:
         with request.urlopen(req, timeout=45) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         parts = payload["candidates"][0]["content"]["parts"]
         return "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
-    except Exception:
+    except error.HTTPError as exc:
+        try:
+            detail = exc.read().decode("utf-8", "replace")[:200]
+        except Exception:
+            detail = ""
+        print(f"[ask-ai] Gemini HTTP {exc.code}: {detail}", flush=True)
+        return None
+    except Exception as exc:  # noqa: BLE001
+        print(f"[ask-ai] Gemini error: {type(exc).__name__}", flush=True)
         return None
 
 
@@ -715,14 +735,19 @@ def _llm(system: str, user: str, max_tokens: int = 700) -> tuple[str | None, str
         answer = _groq_chat(system, user, max_tokens)
         if answer:
             return answer, f"Groq/{GROQ_MODEL}"
+        print(f"[ask-ai] Groq call failed (model={GROQ_MODEL})", flush=True)
     if (not groq_first or CHAT_PROVIDER == "auto") and GEMINI_API_KEY:
         answer = _gemini_chat(system, user, max_tokens)
         if answer:
             return answer, f"Gemini/{GEMINI_MODEL}"
+        print(f"[ask-ai] Gemini call failed (model={GEMINI_MODEL})", flush=True)
     if CHAT_PROVIDER == "auto" and not groq_first and GROQ_API_KEY:
         answer = _groq_chat(system, user, max_tokens)
         if answer:
             return answer, f"Groq/{GROQ_MODEL}"
+        print(f"[ask-ai] Groq fallback call failed (model={GROQ_MODEL})", flush=True)
+    if not GROQ_API_KEY and not GEMINI_API_KEY:
+        print("[ask-ai] no provider keys configured", flush=True)
     return None, None
 
 
