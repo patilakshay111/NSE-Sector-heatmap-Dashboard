@@ -1,0 +1,21 @@
+# Render Blueprint — auto-configures the web service on connect.
+# Dashboard flow: Render → New → Web Service → connect this repo.
+# Fill the `sync: false` values once in the dashboard, then Deploy.
+services:
+  - type: web
+    name: nse-ai-insights
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python run.py
+    plan: free
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GOOGLE_GENERATIVE_AI_API_KEY
+        sync: false
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
