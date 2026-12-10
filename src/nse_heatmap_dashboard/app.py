@@ -150,8 +150,16 @@ Rules:
 
 # ---------------------------------------------------------------- small utils
 
+IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
+
+
+def _now_ist() -> dt.datetime:
+    """Naive IST wall-clock — correct on any server timezone (Render runs UTC)."""
+    return dt.datetime.now(IST).replace(tzinfo=None)
+
+
 def _now_label() -> str:
-    return time.strftime("%Y-%m-%d %H:%M:%S %Z")
+    return _now_ist().strftime("%Y-%m-%d %H:%M:%S IST")
 
 
 def _to_float(value: Any) -> float | None:
@@ -646,7 +654,7 @@ def build_insights(sector_rows: list[dict[str, Any]]) -> dict[str, Any]:
     sectors = [slim(r) for r in sorted(scored, key=lambda r: r["percentChange"], reverse=True)]
 
     feed: list[dict[str, str]] = []
-    ts = time.strftime("%H:%M:%S")
+    ts = _now_ist().strftime("%H:%M:%S")
     if leaders:
         l = leaders[0]
         feed.append({"time": ts, "tone": "bull",
@@ -978,7 +986,7 @@ class NSEStreamer:
     def _maybe_briefing(self) -> None:
         if not (GROQ_API_KEY or GEMINI_API_KEY):
             return
-        now = dt.datetime.now()
+        now = _now_ist()
         if now.hour not in BRIEF_HOURS:
             return
         key = f"{now.date().isoformat()} {now.hour:02d}"
@@ -1013,7 +1021,7 @@ class NSEStreamer:
             return {"ok": False, "error": f"Briefing failed: {exc}"}
         if not b:
             return {"ok": False, "error": "Couldn't generate that briefing. Please try again."}
-        now = dt.datetime.now()
+        now = _now_ist()
         b["hour_key"] = f"{now.date().isoformat()} {now.hour:02d} manual"
         with self.lock:
             self.state.briefings.append(b)
@@ -1116,8 +1124,8 @@ class NSEStreamer:
             self.state.market_status = self.market_status_cache
 
     def _market_clock(self, force: bool = False) -> dict[str, Any]:
-        today = dt.datetime.now().date()
-        now = dt.datetime.now()
+        today = _now_ist().date()
+        now = _now_ist()
         self._refresh_market_reference(today)
         holidays = self.holiday_cache.get(today.year, {})
         holiday_name = holidays.get(_date_key(today), "")
