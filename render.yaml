@@ -1,16 +1,18 @@
-# Render Blueprint — auto-configures the web service on connect.
-# Dashboard flow: Render → New → Web Service → connect this repo.
-# Fill the `sync: false` values once in the dashboard, then Deploy.
+# Render Blueprint — single-service deploy (Docker).
+# The image runs BOTH processes: NSE dashboard (Python) + flow terminal (Node).
+# The dashboard proxies the terminal same-origin, so one public URL serves
+# everything — phones included. Fill the `sync: false` values once in the
+# dashboard (paste from your local .env files), then Deploy.
 services:
   - type: web
     name: nse-ai-insights
-    runtime: python
-    buildCommand: pip install -r requirements.txt
-    startCommand: python run.py
+    runtime: docker
     plan: free
     envVars:
       - key: HOST
         value: 0.0.0.0
+      - key: LOCK_SETTINGS
+        value: 1
       - key: GROQ_API_KEY
         sync: false
       - key: GOOGLE_GENERATIVE_AI_API_KEY
@@ -18,4 +20,10 @@ services:
       - key: UPSTASH_REDIS_REST_URL
         sync: false
       - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
+      - key: UPSTOX_ACCESS_TOKEN
+        sync: false
+      - key: TREDYE_EMAIL
+        sync: false
+      - key: TREDYE_PASSWORD
         sync: false

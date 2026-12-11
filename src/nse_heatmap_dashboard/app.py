@@ -1592,6 +1592,10 @@ class AppHandler(BaseHTTPRequestHandler):
         return
 
     def do_GET(self):  # noqa: N802
+        proxied = self._is_flow_path()
+        if proxied is not None:
+            self._proxy_flow(proxied)
+            return
         if self.path == "/" or self.path.startswith("/?"):
             self._serve_static("index.html", "text/html; charset=utf-8")
         elif self.path.startswith("/static/"):
@@ -1613,6 +1617,10 @@ class AppHandler(BaseHTTPRequestHandler):
             self._not_found()
 
     def do_POST(self):  # noqa: N802
+        proxied = self._is_flow_path()
+        if proxied is not None:
+            self._proxy_flow(proxied)
+            return
         if self.path == "/api/start":
             started = streamer.start()
             self._json({"ok": True, "started": started, "status": streamer.status()})
@@ -1674,6 +1682,101 @@ class AppHandler(BaseHTTPRequestHandler):
 
     def _not_found(self) -> None:
         self._json({"error": "not found"}, 404)
+
+    # -- embedded flow terminal (same container, same-origin) -----------------
+    # The Node terminal listens on 127.0.0.1:4600 *inside* the container
+    # (local dev: your own machine). Only its own namespaces are forwarded —
+    # our routes (/api/status, /static/app.js, …) never collide with these.
+    FLOW_PROXY_PREFIXES = (
+        "/app/", "/settings", "/api/events", "/api/state", "/api/ob/",
+        "/api/stock/", "/api/poll", "/api/edge-report", "/api/upstox/",
+        "/static/ob/", "/static/orderblock", "/static/settings", "/vendor/",
+        "/market-hours.js",
+    )
+
+    def _is_flow_path(self) -> str | None:
+        path = (self.path or "").split("?", 1)[0]
+        for prefix in self.FLOW_PROXY_PREFIXES:
+            if path == prefix.rstrip("/") or path.startswith(prefix):
+                return self.path
+        return None
+
+    def _flow_offline_page(self) -> None:
+        html = ("<!doctype html><html><head><meta charset='utf-8'>"
+                "<style>body{background:#050807;color:#e8eef4;font-family:system-ui,sans-serif;"
+                "display:grid;place-items:center;min-height:90vh;margin:0;text-align:center}"
+                ".n{font-size:15px;color:#8b93a7;letter-spacing:.14em;text-transform:uppercase}"
+                ".t{font-size:26px;margin:10px 0 6px;color:#e8b76a}.s{font-size:14px;color:#8b93a7;max-width:420px;line-height:1.6}</style></head><body>"
+                "<div><div class='n'>Order Flow Terminal</div><div class='t'>Feed terminal is offline</div>"
+                "<div class='s'>The live engine isn't reachable. Start the flow terminal "
+                "(same folder: <span style='font-family:monospace'>npm start</span> in "
+                "<span style='font-family:monospace'>flow/</span>) and reload.</div>"
+                "</div></body></html>").encode("utf-8")
+        try:
+            self.send_response(502)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(html)))
+            self.end_headers()
+            self.wfile.write(html)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, socket.timeout):
+            pass
+
+    def _proxy_flow(self, subpath: str) -> None:
+        target = FLOW_TERMINAL_URL.rstrip("/") + subpath
+        length = 0
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        body = self.rfile.read(length) if length > 0 else None
+        fwd_headers = {}
+        for key in ("Cookie", "Content-Type", "Accept", "Accept-Language"):
+            value = self.headers.get(key)
+            if value:
+                fwd_headers[key] = value
+        fwd_headers["X-Forwarded-For"] = (self.client_address[0] if self.client_address else "?")
+        fwd_headers["X-Forwarded-Proto"] = "http"
+        try:
+            req = request.Request(target, data=body, headers=fwd_headers, method=self.command)
+            upstream = request.urlopen(req, timeout=120)
+        except error.HTTPError as exc:
+            try:
+                detail = exc.read()
+            except Exception:
+                detail = b""
+            try:
+                self.send_response(exc.code)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(detail or b'{"error":"upstream error"}')
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, socket.timeout):
+                pass
+            return
+        except Exception:
+            self._flow_offline_page()
+            return
+        try:
+            self.send_response(upstream.status)
+            content_type = upstream.headers.get("Content-Type", "application/octet-stream")
+            self.send_header("Content-Type", content_type)
+            try:
+                for cookie in upstream.headers.get_all("Set-Cookie") or []:
+                    self.send_header("Set-Cookie", cookie)
+            except Exception:
+                pass
+            self.end_headers()
+            while True:
+                chunk = upstream.read(32768)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                try:
+                    self.wfile.flush()
+                except Exception:
+                    break
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, socket.timeout):
+            return
 
 
 def main() -> None:

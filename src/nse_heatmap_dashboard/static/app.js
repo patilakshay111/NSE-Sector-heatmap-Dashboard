@@ -13,9 +13,10 @@ const fmtPrice = (x) => {
 
 /* ---------- views ---------- */
 const TITLES = { overview: "Market Overview", heatmap: "Heatmap", sectors: "Sectors", insights: "Insights", flow: "Flow" };
-// Order-flow terminal (tredye engine). Local dev: its own server on :4600.
-// On Render: second web service — set FLOW_URL below to its public URL.
-const FLOW_URL = "http://127.0.0.1:4600";
+// Order-flow terminal, served same-origin through the backend proxy
+// (/app/orderblock → the flow engine in this same repo/container).
+// One address everywhere: laptop, LAN, Render, phone.
+const FLOW_URL = "/app/orderblock";
 function wireFlow() {
   const frame = $("flowFrame");
   if (frame && !frame.dataset.wired) {

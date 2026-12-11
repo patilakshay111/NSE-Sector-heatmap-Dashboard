@@ -1,0 +1,10 @@
+.git
+__pycache__/
+.venv/
+node_modules/
+flow/node_modules/
+/data/
+*.zip
+*.bak
+.env
+.env.local
