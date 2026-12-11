@@ -41,8 +41,8 @@ A free, open-source ([MIT](LICENSE)) local alternative to [order-block.com/app/o
 ### Clone, Install & Run Demo
 
 ```bash
-git clone https://github.com/rohitprasad-code/tredye-noti.git
-cd tredye-noti
+git clone https://github.com/patilakshay111/NSE-Sector-heatmap-Dashboard.git
+cd NSE-Sector-heatmap-Dashboard/flow
 npm install
 
 # Start with built-in NSE sample data (no API keys needed)
@@ -106,7 +106,7 @@ npm start
 Run the terminal continuously: it starts at login and launchd restarts it within seconds if it crashes or is killed (at most once every 15 s, so a crash loop cannot spin).
 
 1. Copy `scripts/com.tredye.alerts.plist.example` to `~/Library/LaunchAgents/com.tredye.alerts.plist`.
-2. Replace `/path/to/tredye-noti` with your checkout's path (and the node path if `command -v node` differs).
+2. Replace `/path/to/NSE-heatmap/flow` with your checkout's path (and the node path if `command -v node` differs).
 3. Stop any server you started by hand (port 4600 must be free), then load it:
    ```bash
    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tredye.alerts.plist
