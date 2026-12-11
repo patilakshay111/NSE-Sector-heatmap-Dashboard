@@ -4,9 +4,9 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>NSE AI Insights — Live Sector Intelligence</title>
-<link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+<link rel="icon" type="image/png" href="/static/logo-mark.png" />
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png" />
-<meta name="theme-color" content="#0a0e14" />
+<meta name="theme-color" content="#050914" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="NSE Insights" />
@@ -21,16 +21,10 @@
 
 <header class="topbar">
   <div class="brand">
-    <svg class="brand-svg" viewBox="0 0 44 44" width="42" height="42" aria-hidden="true">
-      <defs><linearGradient id="bgold" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stop-color="#e8b76a"/><stop offset="1" stop-color="#c98f3d"/>
-      </linearGradient></defs>
-      <rect width="44" height="44" rx="12" fill="url(#bgold)"/>
-      <text x="22" y="30" text-anchor="middle" font-family="Fraunces,Georgia,serif" font-weight="700" font-size="24" fill="#0a0e14">N</text>
-    </svg>
+    <img src="/static/logo-mark.png" alt="NSE AI" class="brand-logo" />
     <div>
-      <strong>NSE AI Insights</strong>
-      <small>Live sector intelligence</small>
+      <strong>NSE AI</strong>
+      <small>Smarter insights · Stronger trades</small>
     </div>
   </div>
   <nav id="nav">
@@ -70,10 +64,10 @@
     <div class="cards" id="statCards"></div>
     <h2 class="sect">World markets <span class="muted" id="globalAt"></span></h2>
     <div class="global-grid" id="globalGrid"></div>
-    <h2 class="sect">Levels in play <span class="muted">day-range positioning for trade planning</span></h2>
-    <div class="panel"><div id="levelsBox"></div></div>
     <h2 class="sect">Order Flow Now <span class="muted" id="flowAt"></span></h2>
     <div class="flow-strip" id="flowStrip"></div>
+    <h2 class="sect">Levels in play <span class="muted">day-range positioning for trade planning</span></h2>
+    <div class="panel"><div id="levelsBox"></div></div>
     <h2 class="sect">Insight Feed <span class="live-tag">auto</span></h2>
     <div class="feed" id="feed"></div>
   </section>

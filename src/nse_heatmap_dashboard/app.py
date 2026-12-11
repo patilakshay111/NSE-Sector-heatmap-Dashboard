@@ -1040,6 +1040,7 @@ class NSEStreamer:
                 "series": self.state.series,
                 "briefings": self.state.briefings,
                 "flow": self.state.flow,
+                "flowUrl": FLOW_TERMINAL_URL or "http://127.0.0.1:4600",
                 "global": self.state.global_markets,
                 "chat": {"online": bool(GROQ_API_KEY or GEMINI_API_KEY),
                          "provider": ("Groq" if GROQ_API_KEY else "Gemini") if (GROQ_API_KEY or GEMINI_API_KEY) else None},
