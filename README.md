@@ -12,6 +12,14 @@ Live NSE sector intelligence: streaming heatmap, AI-computed market regime,
 momentum + breadth analytics, official NSE MCP enrichment, and an Ask-AI
 analyst grounded in live market data.
 
+## Preview
+
+| Overview — regime, world markets, levels, flow | Flow — live order-flow terminal, 218 F&O stocks |
+|---|---|
+| ![Overview](docs/previews/overview.jpg) | ![Flow](docs/previews/flow.jpg) |
+| Heatmap — flow tiles with pivots, zones, signals | Insights — breadth, performance map, AI briefings |
+| ![Heatmap](docs/previews/heatmap.jpg) | ![Insights](docs/previews/insights.jpg) |
+
 ## Start
 
 ```powershell
@@ -38,7 +46,6 @@ fully — only the chat shows offline.
 | `PAPER_REDIS_SYNC=1` | Render only | Paper book survives redeploys |
 | `LOCK_SETTINGS=1` | Render only | Flow settings read-only on deployed |
 | `HOST=0.0.0.0` | Render only | Reachable container port (never set `PORT` on Render) |
-| `TREDYE_EMAIL` / `TREDYE_PASSWORD` / `TREDYE_COOKIE` | Optional | Tredye depth (residential IPs work without any of these) |
 
 Never commit `.env` — CI fails the build if secrets touch the repo. Render
 reads everything above from the service environment.
@@ -76,9 +83,8 @@ Single Docker service on Render (Python 3.13-slim + Node 22 in one image,
   UI banner); local stays fully editable.
 - NSE blocks datacenter IPs, so deployed data rides the NSE MCP
   (`https://mcp.nseindia.in/...`) plus the Redis snapshot cache; the flow
-  terminal runs on the live Upstox tape (Tredye depth is IP-gated to
-  residential networks, so deployed shows a 10-stock live window while the
-  laptop classifies the full 218).
+  terminal runs on the live Upstox tape (full 218-stock depth on
+  residential networks; datacenter IPs see a 10-stock live window).
 - Light by design for a 512 MB container: stdlib-only Python, no tick stores,
   capped API payloads, atomic JSON writes, Redis only for what must survive
   redeploys.
@@ -103,20 +109,12 @@ fast, disposable, rebuilt from the live tape.
 - **Terminal:** vendored Node.js order-flow engine (WebSocket tape, 5-check
   confluence scoring, order-block zones)
 - **Market data:** NSE public feeds + official NSE MCP servers, Upstox
-  real-time tape (analytics token), Tredye order-flow depth
+  real-time tape (analytics token)
 - **AI:** Ask-Anubhav grounded analyst (Groq primary → Gemini fallback),
   answers cite live numbers incl. the paper journal
 - **State:** Upstash Redis REST for visits / snapshots / paper mirror
 - **Hosting:** Render Docker (single service) · **Paper:** virtual ₹15L,
   1.5% risk/trade, Zerodha-style costs on every fill
-
-## Preview
-
-| Overview — regime, world markets, levels, flow | Flow — live order-flow terminal, 218 F&O stocks |
-|---|---|
-| ![Overview](docs/previews/overview.jpg) | ![Flow](docs/previews/flow.jpg) |
-| Heatmap — flow tiles with pivots, zones, signals | Insights — breadth, performance map, AI briefings |
-| ![Heatmap](docs/previews/heatmap.jpg) | ![Insights](docs/previews/insights.jpg) |
 
 ## API
 

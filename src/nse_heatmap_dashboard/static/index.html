@@ -153,6 +153,7 @@
       <div>
         <h2 class="sect" style="margin-top:0">Paper Trading <span class="muted">Flow bias + level trigger · intraday only</span></h2>
         <p class="muted" id="paperNote">Connecting to the paper engine…</p>
+        <p class="muted paper-disclaimer">For education only — this page does not recommend any trades. Nothing here is investment advice; simulated fills can differ from real markets.</p>
       </div>
       <div class="paper-ctl">
         <label class="muted">Risk %/trade
@@ -174,7 +175,7 @@
         <li><b>Position sizing.</b> Quantity = (equity × risk%) ÷ (entry − stop), capped at 25% of equity per position and 3 open / 5 per day.</li>
         <li><b>Honest fills.</b> Stops and targets touched between polls fill at the <i>seen</i> price with 0.05% adverse slippage — never at the exact SL/TP. Every fill pays Zerodha-style costs: ₹20 brokerage per leg, STT on sells, exchange + SEBI + stamp + GST.</li>
       </ol>
-      <p class="muted">Educational simulator — no real orders, ever. A losing paper month costs nothing; a losing real month costs everything. Prove expectancy here first.</p>
+      <p class="muted">Educational simulator — no real orders, ever. Nothing on this page recommends any trade or constitutes investment advice. A losing paper month costs nothing; a losing real month costs everything. Prove expectancy here first.</p>
     </details>
     <details class="fold" id="foldSetups">
       <summary class="sect">Order-block watch <span class="muted" id="paperSetupN"></span></summary>
