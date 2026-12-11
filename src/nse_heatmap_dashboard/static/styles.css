@@ -41,7 +41,11 @@ body {
   backdrop-filter: blur(12px);
 }
 .brand { display: flex; gap: 12px; align-items: center; flex-shrink: 0; }
-.brand-svg { width: 42px; height: 42px; border-radius: 12px; filter: drop-shadow(0 0 14px rgba(232,183,106,0.35)); }
+.brand-logo { height: 38px; width: auto; display: block; }
+.brand-logo-light { display: none; }
+html[data-theme="blush"] .brand-logo-dark { display: none; }
+html[data-theme="blush"] .brand-logo-light { display: block; }
+.brand small { color: var(--dim); font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; }
 .brand strong { display: block; font-size: 15px; letter-spacing: 0.02em; }
 .brand small { color: var(--dim); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; }
 #nav { display: flex; gap: 4px; flex: 1; justify-content: center; }
@@ -341,7 +345,7 @@ html[data-theme="blush"] .bg-grid { opacity: 0.5;
 html[data-theme="blush"] .bg-glow {
   background: radial-gradient(700px 320px at 70% -80px, rgba(154,107,31,0.10), transparent 70%),
     radial-gradient(600px 300px at 10% 110%, rgba(14,116,144,0.08), transparent 70%); }
-html[data-theme="blush"] .brand-svg { filter: drop-shadow(0 0 10px rgba(154,107,31,0.3)); }
+html[data-theme="blush"] .brand-logo { filter: drop-shadow(0 0 10px rgba(15,23,42,0.15)); }
 html[data-theme="blush"] .tile.up::after, html[data-theme="blush"] .tile.down::after { opacity: 0.1; }
 html[data-theme="blush"] .msg.ai { background: #ffffff; }
 html[data-theme="blush"] .hero-band strong.bull, html[data-theme="blush"] .hero-band strong.bear, html[data-theme="blush"] .hero-band strong.neutral { text-shadow: none; }

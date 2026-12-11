@@ -27,10 +27,18 @@ fully — only the chat shows offline.
 - `src/nse_heatmap_dashboard/app.py` — UI/API server, NSE polling client, NSE
   MCP client (stdlib JSON-RPC), insights engine, Ask-AI endpoint
   (Groq primary → Gemini fallback)
-- `src/nse_heatmap_dashboard/static/` — dashboard shell (Overview, Heatmap,
-  Sectors, Insights, Ask AI)
+- `src/nse_heatmap_dashboard/static/` — dashboard shell (Overview, Flow,
+  Heatmap, Sectors, Insights, Anubhav floating assistant)
 - NSE data is for informational/educational use (per NSE terms) — commentary
   is not investment advice.
+
+## Preview
+
+| Overview — regime, world markets, levels, flow | Flow — live order-flow terminal, 218 F&O stocks |
+|---|---|
+| ![Overview](docs/previews/overview.jpg) | ![Flow](docs/previews/flow.jpg) |
+| Heatmap — flow tiles with pivots, zones, signals | Insights — breadth, performance map, AI briefings |
+| ![Heatmap](docs/previews/heatmap.jpg) | ![Insights](docs/previews/insights.jpg) |
 
 ## API
 
