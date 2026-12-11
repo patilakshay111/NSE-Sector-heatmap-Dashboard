@@ -1781,8 +1781,13 @@ class AppHandler(BaseHTTPRequestHandler):
 
 def main() -> None:
     # HOST/PORT from env so always-on hosts (Railway/Render) can bind correctly.
-    # Local default stays http://127.0.0.1:8775.
-    host = os.getenv("HOST", "127.0.0.1")
+    # Local default stays http://127.0.0.1:8775. When PORT is explicitly set
+    # (containers, Render), default to 0.0.0.0 so the port is reachable —
+    # binding localhost there makes the service invisible ("no open ports").
+    if os.getenv("HOST"):
+        host = os.getenv("HOST", "127.0.0.1")
+    else:
+        host = "0.0.0.0" if os.getenv("PORT") else "127.0.0.1"
     try:
         port = int(os.getenv("PORT", "8775") or "8775")
     except ValueError:
