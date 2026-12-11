@@ -10,3 +10,6 @@ data/paper_trading_state.json
 data/paper_trading_state.tmp
 .env
 .env.local
+# Vendored tredye flow terminal (own .gitignore guards its subtree).
+# Re-include its shipped data snapshots (root data/ stays ignored).
+!tredye-terminal/data/

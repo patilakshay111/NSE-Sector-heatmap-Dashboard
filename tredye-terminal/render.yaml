@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: tredye-flow
+    runtime: node
+    buildCommand: npm install --no-audit --no-fund
+    startCommand: npm start
+    plan: free
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: LOCK_SETTINGS
+        value: 1
+      - key: UPSTOX_ACCESS_TOKEN
+        sync: false
+      - key: TREDYE_EMAIL
+        sync: false
+      - key: TREDYE_PASSWORD
+        sync: false
