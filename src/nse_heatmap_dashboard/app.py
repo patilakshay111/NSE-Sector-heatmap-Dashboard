@@ -1684,6 +1684,26 @@ class AppHandler(BaseHTTPRequestHandler):
     def _not_found(self) -> None:
         self._json({"error": "not found"}, 404)
 
+    def _flow_offline_page(self) -> None:
+        html = ("<!doctype html><html><head><meta charset='utf-8'>"
+                "<style>body{background:#050807;color:#e8eef4;font-family:system-ui,sans-serif;"
+                "display:grid;place-items:center;min-height:90vh;margin:0;text-align:center}"
+                ".n{font-size:15px;color:#8b93a7;letter-spacing:.14em;text-transform:uppercase}"
+                ".t{font-size:26px;margin:10px 0 6px;color:#e8b76a}.s{font-size:14px;color:#8b93a7;max-width:420px;line-height:1.6}</style></head><body>"
+                "<div><div class='n'>Order Flow Terminal</div><div class='t'>Feed terminal is offline</div>"
+                "<div class='s'>The live engine isn't reachable from this deployment yet. "
+                "Deploy the tredye service and set FLOW_TERMINAL_URL — the page lights up on its own.</div>"
+                "</div></body></html>").encode("utf-8")
+        try:
+            self.send_response(502)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(html)))
+            self.end_headers()
+            self.wfile.write(html)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, socket.timeout):
+            pass
+
     # -- embedded order-flow terminal (tredye) --------------------------------
     # Same-origin proxy so the Flow page works behind one URL locally and on
     # Render. Only the terminal's own namespaces are forwarded — our routes
@@ -1734,7 +1754,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 pass
             return
         except Exception:
-            self._json({"error": "flow terminal unreachable — is it running?"}, 502)
+            self._flow_offline_page()
             return
         try:
             self.send_response(upstream.status)
