@@ -19,6 +19,11 @@ const TITLES = { overview: "Market Overview", heatmap: "Heatmap", sectors: "Sect
 const FLOW_PATH = "/app/orderblock";
 function wireFlow() {
   const frame = $("flowFrame");
+  const avail = S.data && S.data.flow && S.data.flow.available;
+  const off = $("flowOffline");
+  if (off) off.hidden = avail !== false;
+  const st = $("flowStatus");
+  if (st) st.textContent = avail === false ? "terminal offline" : "live tape";
   if (frame && !frame.dataset.wired) {
     frame.dataset.wired = "1";
     frame.src = FLOW_PATH;
