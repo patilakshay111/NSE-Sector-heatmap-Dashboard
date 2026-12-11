@@ -1,0 +1,36 @@
+Copyright (c) 2026 Akshay Patil
+
+NSE AI Insights Dashboard (including the vendored `flow/` order-flow
+terminal) is licensed under the
+
+    Creative Commons Attribution-NonCommercial 4.0 International
+    Public License (CC BY-NC 4.0)
+
+Full legal text: https://creativecommons.org/licenses/by-nc/4.0/legalcode
+Human-readable summary: https://creativecommons.org/licenses/by-nc/4.0/
+
+WHAT THIS MEANS IN PLAIN LANGUAGE
+---------------------------------
+You MAY, for non-commercial purposes only:
+  - Use, run, and study this project (including paper trading).
+  - Share verbatim copies with this license notice intact.
+  - Adapt it (forks, PRs, local tweaks) provided you credit the
+    original author: "Based on NSE AI Insights Dashboard by Akshay Patil
+    (https://github.com/patilakshay111/NSE-Sector-heatmap-Dashboard)".
+
+You MAY NOT, without prior written permission from the author:
+  - Use this project (or adapted versions of it) for commercial
+    advantage or monetary compensation. That includes selling it,
+    bundling it into paid products or signals services, or running it
+    as part of a commercial offering.
+  - Remove or obscure attribution, or imply endorsement by the author.
+
+NO WARRANTY. The software is provided "as-is" for educational purposes.
+Market data commentary is not investment advice. Nothing here places
+real trades; the paper-trading engine is a simulator. You are solely
+responsible for any financial decisions you make.
+
+THIRD-PARTY DATA. Market data shown belongs to its respective sources
+(NSE, Upstox, Tredye) and remains subject to their terms. This license
+covers the code and original content of this repository, not the
+upstream data feeds.

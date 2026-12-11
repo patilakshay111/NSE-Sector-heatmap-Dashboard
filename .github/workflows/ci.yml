@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Compile all Python (stdlib-only check)
+        run: python -m compileall -q src/
+      - name: Paper engine unit tests (synthetic ticks, no network)
+        run: |
+          python - <<'EOF'
+          import sys
+          sys.path.insert(0, 'src')
+          from nse_heatmap_dashboard.paper import PaperEngine, charges
+          e = PaperEngine(state_path=':ci-test:')
+          e.s = e._fresh()
+          assert e.summary()['equity'] == e.s['config']['initial_capital']
+          assert charges(100000, 100000) > 0
+          print('paper engine OK')
+          EOF
+
+  node:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flow
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Syntax-check flow sources
+        run: |
+          node --check src/index.js
+          for f in $(find src -name '*.js' -not -path '*node_modules*'); do node --check "$f" || exit 1; done
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fail on committed secrets
+        run: |
+          ! git ls-files | grep -x '\.env' || (echo 'COMMITTED .env' && exit 1)
+          ! git grep -EI 'eyJ0eXAiOiJKV1Qi|sk-ant-|AIza[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}' -- '*.py' '*.js' '*.md' '*.json' '*.example' || (echo 'POSSIBLE SECRET' && exit 1)
+          echo 'secrets guard OK'

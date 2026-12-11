@@ -1,0 +1,34 @@
+name: DocHealer
+
+# Self-healing docs: detects stale README/docs sections from code diffs,
+# opens fix PRs + comments the report. No auto-merge (human reviews doc PRs).
+on:
+  pull_request:
+    paths:
+      - '**.py'
+      - '**.js'
+      - '**.jsx'
+      - '**.md'
+
+jobs:
+  heal-docs:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: DocHealer
+        uses: patilakshay111/dochealer@v0.2
+        with:
+          llm_provider: 'gemini'
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          confidence_threshold: '0.75'
+          create_pr: 'true'
+          comment_on_pr: 'true'
+          auto_merge_high_confidence: 'false'
+          merge_method: 'squash'
