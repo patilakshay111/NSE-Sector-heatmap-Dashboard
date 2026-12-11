@@ -333,30 +333,36 @@ class NSEClient:
         self._lock = threading.Lock()
 
     def fetch_all_indices(self) -> dict[str, Any]:
-        return self._get_json(NSE_ALL_INDICES_API)
+        return self._fetch_with_cookie_retry(NSE_ALL_INDICES_API, NSE_HEATMAP_URL)
 
     def fetch_sector_stocks(self, index_symbol: str) -> dict[str, Any]:
         url = f"{NSE_STOCK_INDICES_API}&index={parse.quote(index_symbol)}"
-        return self._get_json(url)
+        return self._fetch_with_cookie_retry(url, NSE_HEATMAP_URL)
 
     def fetch_quote_equity(self, symbol: str) -> dict[str, Any]:
         url = f"{NSE_QUOTE_EQUITY_API}?symbol={parse.quote(symbol)}"
-        return self._get_json(url)
+        return self._fetch_with_cookie_retry(url, NSE_HEATMAP_URL)
 
     def fetch_market_status(self) -> dict[str, Any]:
-        return self._get_json(NSE_MARKET_STATUS_API)
+        return self._fetch_with_cookie_retry(NSE_MARKET_STATUS_API, NSE_HEATMAP_URL)
 
     def fetch_trading_holidays(self) -> dict[str, Any]:
-        return self._get_json(NSE_HOLIDAY_API)
+        return self._fetch_with_cookie_retry(NSE_HOLIDAY_API, NSE_HEATMAP_URL)
 
-    def _fetch_with_cookie_retry(self, url: str, referer: str) -> dict[str, Any]:
-        try:
-            return self._get_json(url, referer=referer, warm_first=True)
-        except error.HTTPError as exc:
-            if exc.code in (401, 403):
-                self._warm_cookies(force=True)
-                return self._get_json(url, referer=referer, warm_first=False)
-            raise
+    def _fetch_with_cookie_retry(self, url: str, referer: str, attempts: int = 2) -> dict[str, Any]:
+        """Bounded linear retry — never recursive (unbounded mutual recursion
+        here once took down every fetch with 'maximum recursion depth exceeded')."""
+        last_exc: Exception | None = None
+        for attempt in range(max(1, attempts)):
+            self._warm_cookies(force=attempt > 0)
+            try:
+                return self._get_json(url, referer=referer)
+            except error.HTTPError as exc:
+                last_exc = exc
+                if exc.code not in (401, 403):
+                    raise
+        assert last_exc is not None
+        raise last_exc
 
     def _warm_cookies(self, force: bool = False, warm_url: str = NSE_HEATMAP_URL) -> None:
         with self._lock:
@@ -371,21 +377,14 @@ class NSEClient:
             except Exception:
                 pass
 
-    def _get_json(self, url: str, referer: str = NSE_HEATMAP_URL, warm_first: bool = True) -> dict[str, Any]:
-        if warm_first:
-            self._warm_cookies()
+    def _get_json(self, url: str, referer: str = NSE_HEATMAP_URL) -> dict[str, Any]:
         headers = self._headers(referer)
         with self._lock:
             if self._jar.get("cookie"):
                 headers["Cookie"] = self._jar["cookie"]
         req = request.Request(url, headers=headers)
-        try:
-            with request.urlopen(req, timeout=20) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except error.HTTPError as exc:
-            if exc.code in (401, 403) and warm_first:
-                return self._fetch_with_cookie_retry(url, referer)
-            raise
+        with request.urlopen(req, timeout=20) as resp:
+            return json.loads(resp.read().decode("utf-8"))
 
     @staticmethod
     def _headers(referer: str) -> dict[str, str]:
@@ -905,6 +904,78 @@ def visits_incr() -> int | None:
         return None
 
 
+SNAPSHOT_KEY = os.getenv("SNAPSHOT_KEY", "nse-insights:last-snapshot")
+SNAPSHOT_TTL = 7 * 24 * 3600
+_snap_lock = threading.Lock()
+
+
+def save_snapshot(payload: dict[str, Any]) -> None:
+    if not UPSTASH_URL or not UPSTASH_TOKEN:
+        return
+    try:
+        body = json.dumps(payload).encode("utf-8")
+        req = request.Request(
+            UPSTASH_URL + f"/set/{SNAPSHOT_KEY}",
+            data=body,
+            headers={"Authorization": f"Bearer {UPSTASH_TOKEN}"},
+            method="POST",
+        )
+        with request.urlopen(req, timeout=15) as resp:
+            resp.read()
+        try:
+            expire_req = request.Request(
+                UPSTASH_URL + f"/expire/{SNAPSHOT_KEY}/{SNAPSHOT_TTL}",
+                headers={"Authorization": f"Bearer {UPSTASH_TOKEN}"},
+            )
+            with request.urlopen(expire_req, timeout=10) as resp:
+                resp.read()
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+def load_snapshot() -> dict[str, Any] | None:
+    if not UPSTASH_URL or not UPSTASH_TOKEN:
+        return None
+    try:
+        req = request.Request(
+            UPSTASH_URL + f"/get/{SNAPSHOT_KEY}",
+            headers={"Authorization": f"Bearer {UPSTASH_TOKEN}"},
+        )
+        with request.urlopen(req, timeout=15) as resp:
+            raw = json.loads(resp.read().decode("utf-8")).get("result")
+        if not raw:
+            return None
+        data = json.loads(raw) if isinstance(raw, str) else raw
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+    if not UPSTASH_URL or not UPSTASH_TOKEN:
+        return
+    try:
+        body = json.dumps(payload).encode("utf-8")
+        req = request.Request(
+            UPSTASH_URL + f"/set/{SNAPSHOT_KEY}",
+            data=body,
+            headers={"Authorization": f"Bearer {UPSTASH_TOKEN}"},
+            method="POST",
+        )
+        with request.urlopen(req, timeout=15) as resp:
+            resp.read()
+        try:
+            expire_req = request.Request(
+                UPSTASH_URL + f"/expire/{SNAPSHOT_KEY}/{SNAPSHOT_TTL}",
+                headers={"Authorization": f"Bearer {UPSTASH_TOKEN}"},
+            )
+            with request.urlopen(expire_req, timeout=10) as resp:
+                resp.read()
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
 def _load_briefings() -> list[dict[str, Any]]:
     try:
         with open(BRIEF_FILE, "r", encoding="utf-8") as fh:
@@ -984,6 +1055,21 @@ class NSEStreamer:
         if self.state.briefings:
             self.state.last_briefing_key = self.state.briefings[-1].get("hour_key")
         self.state.flow: dict[str, Any] = {"available": False, "top": [], "counts": {}, "at": None}
+        self.state.stale = False
+        try:
+            cached = load_snapshot()
+        except Exception:
+            cached = None
+        if isinstance(cached, dict) and cached.get("sector_rows"):
+            self.state.sector_rows = cached.get("sector_rows") or []
+            self.state.sector_stock_groups = cached.get("sector_stock_groups") or []
+            self.state.insights = cached.get("insights") or {}
+            self.state.max_gainer = cached.get("max_gainer")
+            self.state.max_loser = cached.get("max_loser")
+            self.state.snapshot_time = cached.get("snapshot_time")
+            self.state.raw_count = cached.get("raw_count") or 0
+            self.state.market_status = cached.get("market_status") or {}
+            self.state.stale = True
         self.flow_loaded_at = 0.0
         self.flow_failed_at = 0.0
 
@@ -1040,6 +1126,7 @@ class NSEStreamer:
                 "series": self.state.series,
                 "briefings": self.state.briefings,
                 "flow": self.state.flow,
+                "stale": bool(self.state.stale),
                 "global": self.state.global_markets,
                 "chat": {"online": bool(GROQ_API_KEY or GEMINI_API_KEY),
                          "provider": ("Groq" if GROQ_API_KEY else "Gemini") if (GROQ_API_KEY or GEMINI_API_KEY) else None},
@@ -1194,7 +1281,6 @@ class NSEStreamer:
             parsed = self._parse_payload(payload)
             stock_groups = self._fetch_sector_stock_groups(parsed["sector_rows"])
             insights = build_insights(parsed["sector_rows"])
-            self._refresh_mcp_snapshot(force=force)
             with self.lock:
                 self.state.last_error = None
                 self.state.last_success_at = _now_label()
@@ -1209,6 +1295,7 @@ class NSEStreamer:
                 self.state.market_clock = market_clock
                 self.state.snapshot_time = parsed["snapshot_time"]
                 self.state.raw_count = parsed["raw_count"]
+                self.state.stale = False
                 if time.time() - self.last_series_at >= 60:
                     self.last_series_at = time.time()
                     for r in parsed["sector_rows"]:
@@ -1219,11 +1306,37 @@ class NSEStreamer:
                         pts.append([int(self.last_series_at), round(pct, 3)])
                         if len(pts) > 200:
                             del pts[:-200]
+            try:
+                save_snapshot({
+                    "sector_rows": parsed["sector_rows"],
+                    "sector_stock_groups": stock_groups,
+                    "insights": insights,
+                    "max_gainer": parsed["max_gainer"],
+                    "max_loser": parsed["max_loser"],
+                    "snapshot_time": parsed["snapshot_time"],
+                    "raw_count": parsed["raw_count"],
+                    "market_status": self.market_status_cache or parsed["market_status"],
+                })
+            except Exception:
+                pass
             self._maybe_briefing()
+        except error.HTTPError as exc:
+            try:
+                detail = exc.read().decode("utf-8", "replace")[:150] if hasattr(exc, "read") else ""
+            except Exception:
+                detail = ""
+            reason = getattr(exc, "reason", "") or ""
+            with self.lock:
+                self.state.last_error = f"HTTP {getattr(exc, 'code', '?')}: {detail or reason}"
+                self.state.market_clock = market_clock
         except Exception as exc:  # noqa: BLE001 - surface the feed problem to the UI
             with self.lock:
                 self.state.last_error = str(exc)
                 self.state.market_clock = market_clock
+        try:
+            self._refresh_mcp_snapshot(force=force)
+        except Exception:
+            pass
 
     def _refresh_globals(self) -> None:
         now = time.time()

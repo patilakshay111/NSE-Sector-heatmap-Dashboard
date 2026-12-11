@@ -98,7 +98,7 @@ if (btnT) btnT.addEventListener("click", async () => {
 /* ---------- render ---------- */
 function render(d) {
   const clock = d.market_clock || {};
-  $("clockLine").textContent = `${clock.reason || ""} · ${clock.today || ""} ${new Date().toLocaleTimeString("en-IN")}`;
+  $("clockLine").textContent = `${clock.reason || ""} · ${clock.today || ""} ${new Date().toLocaleTimeString("en-IN")}${d.stale ? " · cached snapshot" : ""}`;
   const live = d.running && (clock.shouldStream !== false);
   $("livePill").classList.toggle("off", !live);
   $("liveText").textContent = live ? "Live" : d.running ? "Scheduled" : "Stopped";
