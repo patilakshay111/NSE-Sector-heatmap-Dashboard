@@ -35,6 +35,7 @@
   </div>
   <nav id="nav">
     <button data-view="overview" class="active">Overview</button>
+    <button data-view="flow">Flow</button>
     <button data-view="heatmap">Heatmap</button>
     <button data-view="sectors">Sectors</button>
     <button data-view="insights">Insights</button>
@@ -71,17 +72,30 @@
     <div class="global-grid" id="globalGrid"></div>
     <h2 class="sect">Levels in play <span class="muted">day-range positioning for trade planning</span></h2>
     <div class="panel"><div id="levelsBox"></div></div>
+    <h2 class="sect">Order Flow Now <span class="muted" id="flowAt"></span></h2>
+    <div class="flow-strip" id="flowStrip"></div>
     <h2 class="sect">Insight Feed <span class="live-tag">auto</span></h2>
     <div class="feed" id="feed"></div>
   </section>
 
   <!-- HEATMAP -->
   <section class="view" id="view-heatmap">
-    <div class="hm-head">
-      <h2 class="sect">Live Sector Heatmap</h2>
-      <span class="live-tag" id="hmStream">streaming</span>
+    <div class="term-bar">
+      <div class="term-counts"><span class="cnt bull">● Bullish <b id="bullN">0</b></span><span class="cnt bear">● Bearish <b id="bearN">0</b></span></div>
+      <div class="term-controls">
+        <label>SORT
+          <select id="flowSort">
+            <option value="movers">Max Gains (Bulls &amp; Bears)</option>
+            <option value="signal">Strongest Signal</option>
+            <option value="weak">Weakest First</option>
+          </select>
+        </label>
+        <span class="live-tag" id="hmStream">streaming</span>
+      </div>
     </div>
-    <div class="heatmap" id="heatmap"></div>
+    <h2 class="sect">Flow Tiles <span class="muted">zones are floor pivots from today's range</span></h2>
+    <div class="flow-grid" id="heatmap"></div>
+    <div id="tileInspector"></div>
   </section>
 
   <!-- SECTORS -->
@@ -135,6 +149,18 @@
         <button class="btn ghost" id="btnBrief" style="margin-bottom:12px">Generate now</button>
         <div id="briefings"></div>
       </div>
+    </div>
+  </section>
+
+  <!-- FLOW (live order-flow terminal) -->
+  <section class="view" id="view-flow">
+    <div class="flow-shell">
+      <div class="flow-bar">
+        <span class="live-tag" id="flowStatus">terminal</span>
+        <span class="muted">Order blocks · live tape · 218 F&amp;O stocks</span>
+        <button class="btn ghost" id="flowOpen" style="margin-left:auto">Open full ↗</button>
+      </div>
+      <iframe id="flowFrame" title="Order Flow Terminal" loading="lazy"></iframe>
     </div>
   </section>
 </main>

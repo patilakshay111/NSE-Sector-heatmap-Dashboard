@@ -12,7 +12,30 @@ const fmtPrice = (x) => {
 };
 
 /* ---------- views ---------- */
-const TITLES = { overview: "Market Overview", heatmap: "Heatmap", sectors: "Sectors", insights: "Insights" };
+const TITLES = { overview: "Market Overview", heatmap: "Heatmap", sectors: "Sectors", insights: "Insights", flow: "Flow" };
+// Order-flow terminal (tredye engine). Local dev: its own server on :4600.
+// On Render: second web service — set FLOW_URL below to its public URL.
+const FLOW_URL = "http://127.0.0.1:4600";
+function wireFlow() {
+  const frame = $("flowFrame");
+  if (frame && !frame.dataset.wired) {
+    frame.dataset.wired = "1";
+    frame.src = FLOW_URL;
+    frame.addEventListener("load", () => {
+      const st = $("flowStatus");
+      if (st) st.textContent = "live tape";
+    });
+    frame.addEventListener("error", () => {
+      const st = $("flowStatus");
+      if (st) st.textContent = "terminal offline — start it on :4600";
+    });
+  }
+  const open = $("flowOpen");
+  if (open && !open.dataset.wired) {
+    open.dataset.wired = "1";
+    open.addEventListener("click", () => window.open(FLOW_URL, "_blank", "noopener"));
+  }
+}
 S.screen = "all";
 // theme: terminal (dark gold) · blush (light pastel, Tejaswini palette)
 try {
@@ -45,6 +68,7 @@ document.querySelectorAll("#nav button").forEach((b) => {
     b.classList.add("active");
     document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
     $("view-" + b.dataset.view).classList.add("active");
+    if (b.dataset.view === "flow") wireFlow();
   });
 });
 
@@ -82,6 +106,7 @@ function render(d) {
   if (btnT2) { btnT2.textContent = d.running ? "Stop" : "Start"; btnT2.className = d.running ? "btn danger" : "btn primary"; }
 
   const ins = d.insights || {};
+  const sigOf = (s) => ((ins.sectors || []).find((x) => x.symbol === s) || {});
   const regime = ins.regime || "—";
   $("regimeMini").textContent = `REGIME · ${regime}`;
   const rn = $("regimeName");
@@ -110,24 +135,81 @@ function render(d) {
     ? feed.map((f) => `<div class="feed-item ${f.tone}"><time>${f.time}</time><p>${esc(f.text)}</p></div>`).join("")
     : `<div class="feed-item"><time>--:--</time><p>Loading market snapshot…</p></div>`;
 
+  // order-flow snapshot strip (tredye engine top setups)
+  const flow = d.flow || {};
+  const flowAt = $("flowAt");
+  if (flowAt) flowAt.textContent = flow.at ? `· live ${esc(flow.at)}` : "";
+  const tops = flow.top || [];
+  const strip = $("flowStrip");
+  if (strip) {
+    strip.innerHTML = tops.length ? tops.map((s, i) => {
+      const chg = (s.change != null) ? ` (${s.change >= 0 ? "+" : ""}₹${inr(s.change)})` : "";
+      return `<div class="fcard ${String(s.side || "").toLowerCase() === "bear" ? "down" : "up"}" data-flow="${i}">`
+      + `<div class="fsym"><span>#${i + 1} ${esc(s.symbol)}</span><span class="verdict ${String(s.side || "").toLowerCase() === "bear" ? "bear" : "bull"}">${esc(s.side || "")}</span></div>`
+      + `<div class="fp">${s.percentChange >= 0 ? "+" : ""}${Number(s.percentChange).toFixed(2)}%</div>`
+      + `<div class="fmeta">₹${inr(s.last)}${chg} · ${esc(s.buildup || "")}<br>flow ${esc(s.flowAgree || "")} · setup <b>${s.setup ?? "—"}</b></div></div>`;
+    }).join("") : `<p class="muted">Flow engine warming up…</p>`;
+    strip.querySelectorAll(".fcard").forEach((el) => {
+      el.addEventListener("click", () => {
+        const v = document.querySelector('#nav button[data-view="flow"]');
+        if (v) v.click();
+      });
+    });
+  }
+
   // ticker tape (doubled for a seamless loop)
   const tapeItems = [...rows].sort((a, b) => (b.percentChange || 0) - (a.percentChange || 0))
     .map((r) => `<span>${esc(r.symbol)} <b class="${cls(r.percentChange)}">${pct(r.percentChange)}</b></span>`).join("");
   $("tapeTrack").innerHTML = tapeItems + tapeItems;
 
-  // heatmap
-  const tiles = (ins.sectors && ins.sectors.length ? ins.sectors : rows.map((r) => ({ ...r, signal: 50 }))).slice(0, 24);
-  $("heatmap").innerHTML = tiles.map((t) => `
-    <div class="tile ${cls(t.percentChange)}">
-      <h3>${esc(t.symbol)}</h3>
-      <div class="pct">${pct(t.percentChange)}</div>
-      <div class="ltp">₹${inr(t.last)} · Adv ${t.advances ?? 0} / Dec ${t.declines ?? 0}</div>
-      <div class="sig"><span class="verdict ${t.tone || "neutral"}">${t.verdict || "NEUTRAL"}</span><span class="sigbar"><i style="width:${t.signal ?? 50}%"></i></span></div>
-    </div>`).join("");
+  // heatmap → flow terminal (funnel + dense tiles)
+  S.flowSort = S.flowSort || "movers";
+  const sel = $("flowSort");
+  if (sel && !sel.dataset.wired) { sel.dataset.wired = "1"; sel.addEventListener("change", () => { S.flowSort = sel.value; if (S.data) render(S.data); }); }
+  if (sel) sel.value = S.flowSort;
+  const bullN = rows.filter((r) => (r.percentChange || 0) > 0).length;
+  const bearN = rows.filter((r) => (r.percentChange || 0) < 0).length;
+  const bnEl = $("bullN"), brEl = $("bearN");
+  if (bnEl) bnEl.textContent = bullN;
+  if (brEl) brEl.textContent = bearN;
+  let ordered = [...rows];
+  if (S.flowSort === "signal") ordered.sort((a, b) => ((sigOf(b.symbol).signal) || 0) - ((sigOf(a.symbol).signal) || 0));
+  else if (S.flowSort === "weak") ordered.sort((a, b) => (a.percentChange || 0) - (b.percentChange || 0));
+  else ordered.sort((a, b) => Math.abs(b.percentChange || 0) - Math.abs(a.percentChange || 0));
+  const tiles = ordered.slice(0, 24);
+  S._tiles = tiles.map((r) => ({ ...(sigOf(r.symbol)), ...r }));
+  const piv = (t) => {
+    if (t.high == null || t.low == null || t.last == null || t.high <= t.low) return null;
+    const P = (t.high + t.low + t.last) / 3, H = t.high, L = t.low;
+    return { P, R1: 2 * P - L, S1: 2 * P - H, R2: P + (H - L), S2: P - (H - L) };
+  };
+  const sparkPath = (pts, W, Hh) => {
+    if (!pts || pts.length < 2) return "";
+    const vs = pts.map((p) => p[1]);
+    const mn = Math.min(...vs), mx = Math.max(...vs), rg = (mx - mn) || 1;
+    return pts.map((p, i) => `${i === 0 ? "M" : "L"}${(i / (pts.length - 1) * W).toFixed(1)},${(Hh - 4 - (p - mn) / rg * (Hh - 10)).toFixed(1)}`).join(" ");
+  };
+  $("heatmap").innerHTML = S._tiles.map((t, i) => {
+    const s = t.signal ?? 50, tone = t.tone || "neutral", vd = t.verdict || "NEUTRAL";
+    const p = t.rangePos != null ? Math.round(t.rangePos * 100) : null;
+    const zone = (p == null || t.high == null || t.low == null || t.high <= t.low) ? ""
+      : `<div class="zone"><div class="zone-track"><i class="zone-fill" style="left:0%;width:${p}%"></i><i class="zone-now" style="left:calc(${p}% - 2px)"></i></div><div class="zone-scale"><span>L ₹${inr(t.low)}</span><span>H ₹${inr(t.high)}</span></div></div>`;
+    const pv = piv(t);
+    const pvHtml = pv ? `<div class="fpiv"><span>R1 <b>₹${inr(pv.R1)}</b></span><span>R2 <b>₹${inr(pv.R2)}</b></span><span>S1 <b>₹${inr(pv.S1)}</b></span><span>S2 <b>₹${inr(pv.S2)}</b></span><span class="rr">zone ₹${inr(t.low)}–₹${inr(t.high)}</span></div>` : "";
+    const pts = (d.series || {})[t.symbol] || [];
+    const col = (t.percentChange || 0) >= 0 ? "#3ddc84" : "#ff6b6b";
+    const dAttr = sparkPath(pts, 260, 46);
+    const spark = dAttr ? `<svg viewBox="0 0 260 46" preserveAspectRatio="none" style="width:100%;height:46px;display:block;margin:6px 0 2px"><path d="${dAttr}" fill="none" stroke="${col}" stroke-width="1.6" opacity="0.9"/></svg>` : "";
+    return `<div class="ftile ${cls(t.percentChange)}" data-tile="${i}">`
+      + `<div class="frow1"><span class="frank">#${i + 1}</span><span class="fsym">${esc(t.symbol)}</span><span class="verdict ${tone}">${vd}</span></div>`
+      + `<div class="fpct">${pct(t.percentChange)}</div>`
+      + `<div class="ltp" style="font:500 12px var(--mono);color:var(--dim)">₹${inr(t.last)} · Adv ${t.advances ?? 0} / Dec ${t.declines ?? 0} · sig ${s}</div>`
+      + spark + zone + pvHtml + `</div>`;
+  }).join("");
+  wireInspector();
 
   // sectors table (with screen filters)
   let tableRows = [...rows].sort((a, b) => (b.percentChange || 0) - (a.percentChange || 0));
-  const sigOf = (s) => ((ins.sectors || []).find((x) => x.symbol === s) || {});
   const rangeTxt = (r) => {
     const s = sigOf(r.symbol);
     if (s.rangePos == null) return "—";
@@ -311,6 +393,34 @@ function renderBrief(text, at) {
     })
     .catch(() => {});
 })();
+
+function wireInspector() {
+  const hm = $("heatmap"), box = $("tileInspector");
+  if (!hm || !box || hm.dataset.wired) return;
+  hm.dataset.wired = "1";
+  hm.addEventListener("mousemove", (e) => {
+    const tile = e.target.closest(".ftile");
+    if (!tile) { box.style.display = "none"; return; }
+    const t = (S._tiles || [])[+tile.dataset.tile];
+    if (!t) return;
+    const rp = t.rangePos == null ? "—" : (t.rangePos >= 0.8 ? "hugging highs" : t.rangePos <= 0.2 ? "near day lows" : "mid-range");
+    box.innerHTML = `<h4>${esc(t.symbol)}<span class="verdict ${t.tone || "neutral"}">${t.verdict || ""}</span></h4>`
+      + `<div class="kv"><span>Last</span><b>₹${inr(t.last)}</b></div>`
+      + `<div class="kv"><span>Day move</span><b class="${cls(t.percentChange)}">${pct(t.percentChange)}</b></div>`
+      + (t.high != null ? `<div class="kv"><span>Range</span><b>₹${inr(t.low)} – ₹${inr(t.high)}</b></div>` : "")
+      + `<div class="kv"><span>Position</span><b>${rp}</b></div>`
+      + `<div class="kv"><span>Breadth</span><b>${t.advances ?? 0} adv / ${t.declines ?? 0} dec</b></div>`
+      + `<div class="kv"><span>Signal</span><b>${t.signal ?? "—"}/100</b></div>`;
+    box.style.display = "block";
+    const pad = 16, w = 280, h = box.offsetHeight || 240;
+    let x = e.clientX + 18, y = e.clientY - h / 2;
+    if (x + w > window.innerWidth - pad) x = e.clientX - w - 18;
+    y = Math.max(pad, Math.min(window.innerHeight - h - pad, y));
+    box.style.left = x + "px";
+    box.style.top = y + "px";
+  });
+  hm.addEventListener("mouseleave", () => { box.style.display = "none"; });
+}
 
 /* ---------- chat ---------- */
 const CHIPS = [

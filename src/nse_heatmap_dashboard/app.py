@@ -101,6 +101,44 @@ GLOBAL_LABELS = {"^GSPC": "S&P 500", "^NDX": "Nasdaq 100", "^DJI": "Dow Jones",
                  "USDINR=X": "USD / INR", "CL=F": "Crude Oil"}
 GLOBAL_CACHE_TTL = 300
 
+# Order-flow terminal (tredye engine). Same host locally; point at the public
+# Render URL in production. Snapshot cached 60s — light enough to poll often.
+FLOW_TERMINAL_URL = os.getenv("FLOW_TERMINAL_URL", "http://127.0.0.1:4600").strip().rstrip("/")
+FLOW_CACHE_TTL = 60
+
+
+def fetch_flow_snapshot() -> dict[str, Any]:
+    """Best-effort top setups from the tredye engine. Never raises."""
+    if not FLOW_TERMINAL_URL:
+        return {"available": False, "top": [], "counts": {}, "at": None}
+    try:
+        url = FLOW_TERMINAL_URL + "/api/ob/live/snapshot?sort=MAX_GAINS"
+        req = request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with request.urlopen(req, timeout=15) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return {"available": False, "top": [], "counts": {}, "at": None}
+    try:
+        stocks = payload.get("stocks") or []
+        scored = [s for s in stocks if isinstance(s, dict) and isinstance(s.get("c"), (int, float))]
+        scored.sort(key=lambda s: abs(s["c"]), reverse=True)
+        top = []
+        for s in scored[:6]:
+            # tredye fields: l = last traded price, cp = day change in Rs, o = open
+            top.append({"symbol": s.get("s"), "name": s.get("n"), "sector": s.get("sec"),
+                        "side": s.get("g"), "percentChange": round(s.get("c"), 2),
+                        "last": s.get("l"), "change": s.get("cp"),
+                        "buildup": s.get("bu"),
+                        "flowAgree": f"{s.get('flowAgree')}/{s.get('flowTotal')}",
+                        "strength": round(s.get("strengthScore") or 0, 1),
+                        "setup": round(s.get("setupScore") or 0, 1)})
+        counts = ((payload.get("meta") or {}).get("counts")) or {}
+        return {"available": True, "top": top,
+                "counts": {"bull": counts.get("bull"), "bear": counts.get("bear"), "all": counts.get("all")},
+                "at": _now_label()}
+    except Exception:
+        return {"available": False, "top": [], "counts": {}, "at": None}
+
 
 def fetch_global_markets() -> dict[str, Any]:
     """Best-effort world-market snapshot. Never raises."""
@@ -945,6 +983,9 @@ class NSEStreamer:
         self.state.briefings = _load_briefings()
         if self.state.briefings:
             self.state.last_briefing_key = self.state.briefings[-1].get("hour_key")
+        self.state.flow: dict[str, Any] = {"available": False, "top": [], "counts": {}, "at": None}
+        self.flow_loaded_at = 0.0
+        self.flow_failed_at = 0.0
 
     def start(self) -> bool:
         with self.lock:
@@ -998,6 +1039,7 @@ class NSEStreamer:
                 "raw_count": self.state.raw_count,
                 "series": self.state.series,
                 "briefings": self.state.briefings,
+                "flow": self.state.flow,
                 "global": self.state.global_markets,
                 "chat": {"online": bool(GROQ_API_KEY or GEMINI_API_KEY),
                          "provider": ("Groq" if GROQ_API_KEY else "Gemini") if (GROQ_API_KEY or GEMINI_API_KEY) else None},
@@ -1067,6 +1109,14 @@ class NSEStreamer:
                 lines.append(f"Weak: {lag['symbol']}: {lag['percentChange']:+.2f}% (adv {lag['advances']}/dec {lag['declines']}).")
         if mcp.get("breadth"):
             lines.append(f"NSE MCP breadth: {json.dumps(mcp['breadth'])[:400]}")
+        with self.lock:
+            flow = dict(self.state.flow or {})
+        if flow.get("top"):
+            lines.append("Live order-flow setups (tredye engine, 218 F&O stocks):")
+            for s in flow["top"][:6]:
+                chg = s.get("change")
+                chg_txt = f" ({'+' if (chg or 0) >= 0 else ''}\u20b9{chg:,.2f})" if isinstance(chg, (int, float)) else ""
+                lines.append(f"- {s['symbol']} {s['side']} {s['percentChange']:+.2f}% @ \u20b9{s['last']}{chg_txt} [{s['buildup']}, flow {s['flowAgree']}, setup {s['setup']}/100]")
         return "\n".join(lines)
 
     def _maybe_briefing(self) -> None:
@@ -1179,14 +1229,30 @@ class NSEStreamer:
         now = time.time()
         with self.lock:
             if now - self.global_loaded_at < GLOBAL_CACHE_TTL and self.state.global_markets.get("items"):
-                return
-        data = fetch_global_markets()
-        with self.lock:
-            if data.get("items"):
-                self.state.global_markets = data
-                self.global_loaded_at = now
-            elif not self.state.global_markets.get("items"):
-                self.state.global_markets = data
+                pass
+            else:
+                data = fetch_global_markets()
+                if data.get("items"):
+                    self.state.global_markets = data
+                    self.global_loaded_at = now
+                elif not self.state.global_markets.get("items"):
+                    self.state.global_markets = data
+            stale_flow = now - self.flow_loaded_at >= FLOW_CACHE_TTL
+            cool_fail = now - self.flow_failed_at >= 30 if hasattr(self, "flow_failed_at") else True
+            if (stale_flow or not self.state.flow.get("top")) and cool_fail:
+                fetch_it = True
+            else:
+                fetch_it = False
+        if fetch_it:
+            flow = fetch_flow_snapshot()
+            with self.lock:
+                if flow.get("available"):
+                    self.state.flow = flow
+                    self.flow_loaded_at = now
+                else:
+                    self.flow_failed_at = now
+                    if not self.state.flow.get("top"):
+                        self.state.flow = flow
 
     def _refresh_mcp_snapshot(self, force: bool = False) -> None:
         if not self.mcp:
@@ -1462,6 +1528,7 @@ class AppHandler(BaseHTTPRequestHandler):
             data = fh.read()
         self.send_response(200)
         self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
