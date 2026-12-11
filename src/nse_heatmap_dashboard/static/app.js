@@ -13,16 +13,15 @@ const fmtPrice = (x) => {
 
 /* ---------- views ---------- */
 const TITLES = { overview: "Market Overview", heatmap: "Heatmap", sectors: "Sectors", insights: "Insights", flow: "Flow" };
-// Order-flow terminal (tredye engine). URL comes from the backend (/api/status
-// → flowUrl, env FLOW_TERMINAL_URL) so local and Render just work.
-const FLOW_URL_FALLBACK = "http://127.0.0.1:4600";
-S.flowUrl = S.flowUrl || FLOW_URL_FALLBACK;
+// Order-flow terminal, served same-origin via the backend proxy
+// (/app/orderblock → tredye engine, local or Render).
+// FLOW_TERMINAL_URL (env, server-side) tells the backend where tredye runs.
+const FLOW_PATH = "/app/orderblock";
 function wireFlow() {
   const frame = $("flowFrame");
-  const url = S.flowUrl || FLOW_URL_FALLBACK;
   if (frame && !frame.dataset.wired) {
     frame.dataset.wired = "1";
-    frame.src = url;
+    frame.src = FLOW_PATH;
     frame.addEventListener("load", () => {
       const st = $("flowStatus");
       if (st) st.textContent = "live tape";
@@ -35,7 +34,7 @@ function wireFlow() {
   const open = $("flowOpen");
   if (open && !open.dataset.wired) {
     open.dataset.wired = "1";
-    open.addEventListener("click", () => window.open(S.flowUrl || FLOW_URL_FALLBACK, "_blank", "noopener"));
+    open.addEventListener("click", () => window.open(FLOW_PATH, "_blank", "noopener"));
   }
 }
 S.screen = "all";
@@ -139,7 +138,6 @@ function render(d) {
 
   // order-flow snapshot strip (tredye engine top setups)
   const flow = d.flow || {};
-  if (d.flowUrl) S.flowUrl = d.flowUrl;
   const flowAt = $("flowAt");
   if (flowAt) flowAt.textContent = flow.at ? `· live ${esc(flow.at)}` : "";
   const tops = flow.top || [];
