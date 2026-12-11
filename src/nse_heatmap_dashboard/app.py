@@ -104,19 +104,38 @@ GLOBAL_CACHE_TTL = 300
 # Order-flow terminal (tredye engine). Same host locally; point at the public
 # Render URL in production. Snapshot cached 60s — light enough to poll often.
 FLOW_TERMINAL_URL = os.getenv("FLOW_TERMINAL_URL", "http://127.0.0.1:4600").strip().rstrip("/")
+# Zero-config production fallback: if the primary isn't reachable (e.g. the
+# NSE service has no FLOW_TERMINAL_URL set), try the conventional public URL
+# of the tredye Render service. Name the Render service `tredye-flow` and the
+# dashboard finds it with no extra env vars. Never a secret — just a URL.
+FLOW_TERMINAL_FALLBACK = "https://tredye-flow.onrender.com"
 FLOW_CACHE_TTL = 60
+
+
+def _flow_targets() -> list[str]:
+    targets = []
+    for candidate in (FLOW_TERMINAL_URL, FLOW_TERMINAL_FALLBACK):
+        base = (candidate or "").strip().rstrip("/")
+        if base and base not in targets:
+            targets.append(base)
+    return targets
 
 
 def fetch_flow_snapshot() -> dict[str, Any]:
     """Best-effort top setups from the tredye engine. Never raises."""
     if not FLOW_TERMINAL_URL:
         return {"available": False, "top": [], "counts": {}, "at": None}
-    try:
-        url = FLOW_TERMINAL_URL + "/api/ob/live/snapshot?sort=MAX_GAINS"
-        req = request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with request.urlopen(req, timeout=15) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-    except Exception:
+    payload = None
+    for base in _flow_targets():
+        try:
+            url = base + "/api/ob/live/snapshot?sort=MAX_GAINS"
+            req = request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with request.urlopen(req, timeout=15) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            break
+        except Exception:
+            continue
+    if payload is None:
         return {"available": False, "top": [], "counts": {}, "at": None}
     try:
         stocks = payload.get("stocks") or []
@@ -1692,7 +1711,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 ".t{font-size:26px;margin:10px 0 6px;color:#e8b76a}.s{font-size:14px;color:#8b93a7;max-width:420px;line-height:1.6}</style></head><body>"
                 "<div><div class='n'>Order Flow Terminal</div><div class='t'>Feed terminal is offline</div>"
                 "<div class='s'>The live engine isn't reachable from this deployment yet. "
-                "Deploy the tredye service and set FLOW_TERMINAL_URL — the page lights up on its own.</div>"
+                "Deploy the tredye-flow service on Render and this page lights up on its own.</div>"
                 "</div></body></html>").encode("utf-8")
         try:
             self.send_response(502)
@@ -1723,7 +1742,6 @@ class AppHandler(BaseHTTPRequestHandler):
         return None
 
     def _proxy_flow(self, subpath: str) -> None:
-        target = FLOW_TERMINAL_URL.rstrip("/") + subpath
         length = 0
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -1737,23 +1755,30 @@ class AppHandler(BaseHTTPRequestHandler):
                 fwd_headers[key] = value
         fwd_headers["X-Forwarded-For"] = (self.client_address[0] if self.client_address else "?")
         fwd_headers["X-Forwarded-Proto"] = "http"
-        try:
-            req = request.Request(target, data=body, headers=fwd_headers, method=self.command)
-            upstream = request.urlopen(req, timeout=120)
-        except error.HTTPError as exc:
+        upstream = None
+        for base in _flow_targets():
+            target = base + subpath
             try:
-                detail = exc.read()
+                req = request.Request(target, data=body, headers=fwd_headers, method=self.command)
+                upstream = request.urlopen(req, timeout=120)
+                break
+            except error.HTTPError as exc:
+                try:
+                    detail = exc.read()
+                except Exception:
+                    detail = b""
+                try:
+                    self.send_response(exc.code)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(detail or b'{"error":"upstream error"}')
+                except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, socket.timeout):
+                    pass
+                return
             except Exception:
-                detail = b""
-            try:
-                self.send_response(exc.code)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(detail or b'{"error":"upstream error"}')
-            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, socket.timeout):
-                pass
-            return
-        except Exception:
+                upstream = None
+                continue
+        if upstream is None:
             self._flow_offline_page()
             return
         try:
