@@ -12,7 +12,7 @@ const fmtPrice = (x) => {
 };
 
 /* ---------- views ---------- */
-const TITLES = { overview: "Market Overview", heatmap: "Heatmap", sectors: "Sectors", insights: "Insights", flow: "Flow" };
+const TITLES = { overview: "Market Overview", heatmap: "Heatmap", sectors: "Sectors", insights: "Insights", flow: "Flow", paper: "Paper" };
 // Order-flow terminal, served same-origin through the backend proxy
 // (/app/orderblock → the flow engine in this same repo/container).
 // One address everywhere: laptop, LAN, Render, phone.
@@ -70,8 +70,105 @@ document.querySelectorAll("#nav button").forEach((b) => {
     document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
     $("view-" + b.dataset.view).classList.add("active");
     if (b.dataset.view === "flow") wireFlow();
+    if (b.dataset.view === "paper") fetchPaper(true);
   });
 });
+
+/* ---------- paper trading ---------- */
+S.paperAt = 0;
+async function fetchPaper(force) {
+  const now = Date.now();
+  if (!force && now - S.paperAt < 30000) return;
+  S.paperAt = now;
+  try {
+    const r = await fetch("/api/paper", { cache: "no-store" });
+    if (!r.ok) return;
+    const d = await r.json();
+    if (d && d.paper) renderPaper(d.paper);
+  } catch { /* paper panel keeps last frame */ }
+}
+function paperCurve(ec) {
+  const svg = $("paperCurve");
+  if (!svg) return;
+  const pts = (ec || []).filter((p) => p.e != null);
+  if (pts.length < 2) { svg.innerHTML = ""; return; }
+  const vs = pts.map((p) => p.e), lo = Math.min(...vs), hi = Math.max(...vs), rg = (hi - lo) || 1;
+  const n = pts.length;
+  const path = pts.map((p, i) => `${(i / (n - 1) * 596 + 2).toFixed(1)},${(116 - (p.e - lo) / rg * 108).toFixed(1)}`).join(" L");
+  const up = pts[n - 1].e >= pts[0].e;
+  svg.innerHTML = `<polyline points="${path}" fill="none" stroke="${up ? "#19E58C" : "#FF3B5C"}" stroke-width="2"/>`;
+}
+function renderPaper(p) {
+  const s = p.summary || {}, cfg = p.config || {};
+  const note = $("paperNote");
+  if (note) note.textContent = `${s.note || ""} · max ${cfg.max_trades_day}/day · ${cfg.max_open} open · costs in every fill`;
+  const kpi = $("paperKpis");
+  if (kpi) kpi.innerHTML = [
+    ["Equity", "₹" + inr(s.equity), cls(s.total_pnl)],
+    ["Total P&L", (s.total_pnl >= 0 ? "+" : "") + "₹" + inr(s.total_pnl), cls(s.total_pnl)],
+    ["Today P&L", (s.day_pnl >= 0 ? "+" : "") + "₹" + inr(s.day_pnl), cls(s.day_pnl)],
+    ["Max drawdown", (s.max_dd_pct || 0).toFixed(2) + "%", (s.max_dd_pct || 0) > 5 ? "down" : ""],
+    ["Win rate", (p.win_rate_pct || 0).toFixed(1) + "%", ""],
+    ["Expectancy/trade", "₹" + inr(p.expectancy_rs), cls(p.expectancy_rs)],
+  ].map(([l, v, c]) => `<div class="card"><small>${l}</small><b class="${c}">${v}</b></div>`).join("");
+  paperCurve(p.equity_curve);
+  const sb = document.querySelector("#paperSetups tbody");
+  if (sb) sb.innerHTML = (p.setups || []).length ? p.setups.map((t) =>
+    `<tr><td>${esc(t.symbol)}</td><td>${esc(t.side)} ${esc(t.agree ?? "")}/${esc(t.total ?? "")} · ${t.strength}</td><td>₹${inr(t.ltp)}</td><td>${esc(t.zone || "—")}</td><td>${t.dist === 0 ? "IN ZONE" : t.dist != null ? t.dist + "% away" : "—"}</td><td>${esc(t.ob_side || "—")}${t.ob_str ? ` ${t.ob_str}×` : ""}</td></tr>`).join("")
+    : `<tr><td colspan="6" class="muted">No OB context right now — needs a live session.</td></tr>`;
+  const sn = $("paperSetupN");
+  if (sn) sn.textContent = `${(p.setups || []).length} zones`;
+  const cn = $("paperClosedN");
+  if (cn) cn.textContent = `${p.closed_count || (p.closed || []).length} total · latest ${(p.closed || []).length}`;
+  const dn = $("paperDailyN");
+  if (dn) dn.textContent = `${(p.daily || []).length} days`;
+  const on = $("paperOpenN");
+  if (on) on.textContent = `${(p.open || []).length} live`;
+  const ob = document.querySelector("#paperOpen tbody");
+  if (ob) ob.innerHTML = (p.open || []).length ? p.open.map((t) =>
+    `<tr><td>${esc(t.symbol)}</td><td class="${t.direction === "LONG" ? "up" : "down"}">${t.direction}</td><td>${t.qty}</td><td>₹${inr(t.entry)}</td><td>₹${inr(t.last)}</td><td>₹${inr(t.stop)}</td><td>₹${inr(t.target)}</td><td class="${cls(t.unrealized)}">${t.unrealized >= 0 ? "+" : ""}₹${inr(t.unrealized)}</td><td>${t.r_multiple}R</td><td>${esc(t.agree || "")} · ${t.strength}</td><td class="muted">${esc(t.ob || "—")}</td></tr>`).join("")
+    : `<tr><td colspan="11" class="muted">No open positions — engine scans 09:30–14:30 on live tape.</td></tr>`;
+  const fo = $("foldOpen");
+  if (fo && (p.open || []).length) {
+    try { if (localStorage.getItem("paper-foldOpen") === null) fo.open = true; } catch { fo.open = true; }
+  }
+  const cb = document.querySelector("#paperClosed tbody");
+  if (cb) cb.innerHTML = (p.closed || []).length ? p.closed.map((t) =>
+    `<tr><td>${esc(t.id)}</td><td>${esc(t.symbol)}</td><td class="${t.direction === "LONG" ? "up" : "down"}">${t.direction}</td><td>${t.qty}</td><td>₹${inr(t.entry)}</td><td>₹${inr(t.exit_price)}</td><td>${esc(t.exit)}</td><td class="${cls(t.pnl)}">${t.pnl >= 0 ? "+" : ""}₹${inr(t.pnl)}</td><td>₹${inr(t.fees)}</td><td class="muted">${esc(t.ob || "—")}</td><td>${esc(t.closed_at || "")}</td></tr>`).join("")
+    : `<tr><td colspan="11" class="muted">No closed trades yet.</td></tr>`;
+  const db = document.querySelector("#paperDaily tbody");
+  if (db) db.innerHTML = (p.daily || []).length ? p.daily.map((d) =>
+    `<tr><td>${esc(d.date)}</td><td>${d.trades}</td><td>${d.wins}</td><td class="${cls(d.realized)}">${d.realized >= 0 ? "+" : ""}₹${inr(d.realized)}</td></tr>`).join("")
+    : `<tr><td colspan="4" class="muted">No trading days yet.</td></tr>`;
+  const rk = $("paperRisk");
+  if (rk && document.activeElement !== rk) rk.value = ((cfg.risk_pct || 0.015) * 100).toFixed(1);
+}
+async function paperPost(url, body) {
+  try {
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+    const d = await r.json();
+    if (d && d.config && $("paperRisk")) $("paperRisk").value = ((d.config.risk_pct || 0.015) * 100).toFixed(1);
+    fetchPaper(true);
+  } catch { /* ignore */ }
+}
+const btnPS = $("paperSave"), btnPR = $("paperReset");
+if (btnPS) btnPS.addEventListener("click", () => {
+  const v = parseFloat(($("paperRisk") || {}).value);
+  if (isFinite(v)) paperPost("/api/paper/config", { risk_pct: v / 100 });
+});
+if (btnPR) btnPR.addEventListener("click", () => { if (confirm("Reset the paper book to \u20B915,00,000? Trade history is cleared.")) paperPost("/api/paper/reset"); });
+
+/* collapsible paper sections: remember state, auto-open live positions */
+try {
+  document.querySelectorAll("#view-paper details.fold").forEach((d) => {
+    const saved = localStorage.getItem("paper-" + d.id);
+    if (saved === "open") d.open = true;
+    else if (saved === "shut") d.open = false;
+    d.addEventListener("toggle", () => {
+      try { localStorage.setItem("paper-" + d.id, d.open ? "open" : "shut"); } catch {}
+    });
+  });
+} catch {}
 
 /* ---------- polling ---------- */
 async function poll() {
@@ -80,6 +177,8 @@ async function poll() {
     if (!r.ok) return;
     S.data = await r.json();
     render(S.data);
+    const pv = $("view-paper");
+    if (pv && pv.classList.contains("active")) fetchPaper(false);
   } catch { /* keep last frame on blips */ }
 }
 async function action(url) {

@@ -17,6 +17,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib import error, parse, request
 
+try:
+    from nse_heatmap_dashboard.paper import PaperEngine
+except ImportError:  # pragma: no cover - direct script execution fallback
+    from paper import PaperEngine  # type: ignore[no-redef]
+
 APP_VERSION = "1.0.0-ai"
 
 
@@ -1057,6 +1062,10 @@ class NSEStreamer:
         self.state.flow: dict[str, Any] = {"available": False, "top": [], "counts": {}, "at": None}
         self.state.stale = False
         try:
+            self.paper = PaperEngine()
+        except Exception:
+            self.paper = None
+        try:
             cached = load_snapshot()
         except Exception:
             cached = None
@@ -1096,6 +1105,15 @@ class NSEStreamer:
         self._fetch_and_store(force=True)
         return self.status()
 
+    def _paper_summary(self) -> dict[str, Any]:
+        try:
+            if self.paper is not None:
+                return self.paper.summary()
+        except Exception:
+            pass
+        return {"equity": 0.0, "total_pnl": 0.0, "day_pnl": 0.0,
+                "max_dd_pct": 0.0, "open_count": 0, "note": "paper engine offline"}
+
     def status(self) -> dict[str, Any]:
         with self.lock:
             clock = self.state.market_clock or {}
@@ -1127,6 +1145,7 @@ class NSEStreamer:
                 "briefings": self.state.briefings,
                 "flow": self.state.flow,
                 "stale": bool(self.state.stale),
+                "paper": self._paper_summary(),
                 "global": self.state.global_markets,
                 "chat": {"online": bool(GROQ_API_KEY or GEMINI_API_KEY),
                          "provider": ("Groq" if GROQ_API_KEY else "Gemini") if (GROQ_API_KEY or GEMINI_API_KEY) else None},
@@ -1150,6 +1169,22 @@ class NSEStreamer:
             lines.append(f"NSE MCP breadth feed: {json.dumps(mcp_snapshot['breadth'])[:600]}")
         if mcp_snapshot.get("gainers_losers"):
             lines.append(f"NSE MCP movers feed: {json.dumps(mcp_snapshot['gainers_losers'])[:600]}")
+        # paper-trading journal: Anubhav answers from live paper state too
+        try:
+            pb = self.paper.digest_for_ai() if self.paper is not None else None
+        except Exception:
+            pb = None
+        if pb:
+            lines.append(
+                f"Paper book (virtual Rs {pb['equity']:,.0f}; total {pb['total_pnl']:+,.0f}, "
+                f"today {pb['day_pnl']:+,.0f}, maxDD {pb['max_dd_pct']:.1f}%, "
+                f"win {pb['win_rate_pct']:.0f}% over {pb['closed_count']} closed). {pb['note']}")
+            for o in (pb.get("open") or [])[:5]:
+                lines.append(
+                    f"Paper open: {o['dir']} {o['qty']} {o['sym']} @ {o['entry']:.2f} "
+                    f"(last {o['last'] if o['last'] is not None else '—'}, unreal {o['pnl']:+,.0f}, flow {o['agree']}).")
+            for t in (pb.get("recent_closed") or [])[-5:]:
+                lines.append(f"Paper closed: {t['dir']} {t['sym']} via {t['exit']}, {t['pnl']:+,.0f}.")
         # symbol-aware enrichment: detect likely tickers, pull live MCP quotes
         symbols = _extract_symbols(question)
         mcp_notes: list[str] = []
@@ -1366,6 +1401,13 @@ class NSEStreamer:
                     self.flow_failed_at = now
                     if not self.state.flow.get("top"):
                         self.state.flow = flow
+        # Paper engine steps on its own ~45s throttle (own snapshot fetch, tiny).
+        # Never raises into the poll loop.
+        try:
+            if self.paper is not None:
+                self.paper.maybe_step()
+        except Exception:
+            pass
 
     def _refresh_mcp_snapshot(self, force: bool = False) -> None:
         if not self.mcp:
@@ -1613,6 +1655,11 @@ class AppHandler(BaseHTTPRequestHandler):
             self._json(streamer.status())
         elif self.path == "/api/visits":
             self._json({"count": visits_read()})
+        elif self.path == "/api/paper":
+            try:
+                self._json({"ok": True, "paper": streamer.paper.api_view()})
+            except Exception as exc:
+                self._json({"ok": False, "error": str(exc)[:200]}, status=500)
         else:
             self._not_found()
 
@@ -1636,6 +1683,18 @@ class AppHandler(BaseHTTPRequestHandler):
             self._json(streamer.brief_now())
         elif self.path == "/api/visit":
             self._json({"count": visits_incr()})
+        elif self.path == "/api/paper/config":
+            payload = self._read_json()
+            try:
+                cfg = streamer.paper.update_config(payload)
+                self._json({"ok": True, "config": cfg})
+            except Exception as exc:
+                self._json({"ok": False, "error": str(exc)[:200]}, status=500)
+        elif self.path == "/api/paper/reset":
+            try:
+                self._json({"ok": True, "paper": streamer.paper.reset()})
+            except Exception as exc:
+                self._json({"ok": False, "error": str(exc)[:200]}, status=500)
         else:
             self._not_found()
 

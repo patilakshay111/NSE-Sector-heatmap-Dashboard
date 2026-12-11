@@ -33,6 +33,7 @@
     <button data-view="heatmap">Heatmap</button>
     <button data-view="sectors">Sectors</button>
     <button data-view="insights">Insights</button>
+    <button data-view="paper">Paper</button>
   </nav>
   <div class="top-right">
     <div class="live-pill" id="livePill"><span class="dot"></span><span id="liveText">Connecting…</span></div>
@@ -144,6 +145,53 @@
         <div id="briefings"></div>
       </div>
     </div>
+  </section>
+
+  <!-- PAPER (paper-trading journal for the Flow-bias + level-trigger strategy) -->
+  <section class="view" id="view-paper">
+    <div class="panel paper-hero">
+      <div>
+        <h2 class="sect" style="margin-top:0">Paper Trading <span class="muted">Flow bias + level trigger · intraday only</span></h2>
+        <p class="muted" id="paperNote">Connecting to the paper engine…</p>
+      </div>
+      <div class="paper-ctl">
+        <label class="muted">Risk %/trade
+          <input id="paperRisk" type="number" min="0.1" max="5" step="0.1" value="1.5" />
+        </label>
+        <button class="btn ghost" id="paperSave">Save</button>
+        <button class="btn danger" id="paperReset">Reset ₹15L</button>
+      </div>
+    </div>
+    <div class="cards" id="paperKpis"></div>
+    <h2 class="sect">Equity curve <span class="muted">realized + open heat</span></h2>
+    <div class="panel"><svg id="paperCurve" viewBox="0 0 600 120" preserveAspectRatio="none" class="paper-curve"></svg></div>
+    <details class="panel paper-about fold" id="foldAbout">
+      <summary class="sect">How this strategy works <span class="muted">rules &amp; costs</span></summary>
+      <ol class="paper-rules">
+        <li><b>Session filter.</b> New entries only 09:30–14:30 IST, only while the tape is live. Everything squared off at 15:00 — no overnight, ever.</li>
+        <li><b>Flow bias (the funnel).</b> A stock qualifies only with ≥4/5 confluence checks (price vs VWAP, price vs POC, buy % &gt; 50, positive CVD, positive book imbalance), strength score ≥ 60, and real rupee flow behind it.</li>
+        <li><b>Level trigger (the chart).</b> Entry only on a pullback into the VWAP zone (±0.25%), never chasing extended moves. The stop sits just past the zone edge; the target is 2× the risk (2R).</li>
+        <li><b>Position sizing.</b> Quantity = (equity × risk%) ÷ (entry − stop), capped at 25% of equity per position and 3 open / 5 per day.</li>
+        <li><b>Honest fills.</b> Stops and targets touched between polls fill at the <i>seen</i> price with 0.05% adverse slippage — never at the exact SL/TP. Every fill pays Zerodha-style costs: ₹20 brokerage per leg, STT on sells, exchange + SEBI + stamp + GST.</li>
+      </ol>
+      <p class="muted">Educational simulator — no real orders, ever. A losing paper month costs nothing; a losing real month costs everything. Prove expectancy here first.</p>
+    </details>
+    <details class="fold" id="foldSetups">
+      <summary class="sect">Order-block watch <span class="muted" id="paperSetupN"></span></summary>
+    <div class="table-wrap"><table class="sectable" id="paperSetups"><thead><tr><th>Symbol</th><th>Flow</th><th>LTP</th><th>OB zone</th><th>Distance</th><th>OB side</th></tr></thead><tbody></tbody></table></div>
+    </details>
+    <details class="fold" id="foldOpen" open>
+      <summary class="sect">Open positions <span class="muted" id="paperOpenN"></span></summary>
+    <div class="table-wrap"><table class="sectable" id="paperOpen"><thead><tr><th>Symbol</th><th>Dir</th><th>Qty</th><th>Entry</th><th>Last</th><th>Stop</th><th>Target</th><th>P&amp;L</th><th>R</th><th>Flow</th><th>OB</th></tr></thead><tbody></tbody></table></div>
+    </details>
+    <details class="fold" id="foldClosed">
+      <summary class="sect">Closed trades <span class="muted" id="paperClosedN">latest 50</span></summary>
+    <div class="table-wrap"><table class="sectable" id="paperClosed"><thead><tr><th>ID</th><th>Symbol</th><th>Dir</th><th>Qty</th><th>Entry</th><th>Exit</th><th>Why</th><th>P&amp;L</th><th>Fees</th><th>OB</th><th>Time</th></tr></thead><tbody></tbody></table></div>
+    </details>
+    <details class="fold" id="foldDaily">
+      <summary class="sect">Day-wise P&amp;L <span class="muted" id="paperDailyN"></span></summary>
+    <div class="table-wrap"><table class="sectable" id="paperDaily"><thead><tr><th>Date</th><th>Trades</th><th>Wins</th><th>Realized</th></tr></thead><tbody></tbody></table></div>
+    </details>
   </section>
 
   <!-- FLOW (live order-flow terminal) -->
