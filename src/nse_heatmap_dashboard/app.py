@@ -18,9 +18,9 @@ from typing import Any
 from urllib import error, parse, request
 
 try:
-    from nse_heatmap_dashboard.paper import PaperEngine
+    from nse_heatmap_dashboard.paper import PaperEngine, STATE_PATH as PAPER_DISK_PATH
 except ImportError:  # pragma: no cover - direct script execution fallback
-    from paper import PaperEngine  # type: ignore[no-redef]
+    from paper import PaperEngine, STATE_PATH as PAPER_DISK_PATH  # type: ignore[no-redef]
 
 APP_VERSION = "1.0.0-ai"
 
@@ -909,6 +909,57 @@ def visits_incr() -> int | None:
         return None
 
 
+# Paper journal Redis mirror (survives Render redeploys; disk stays the fallback).
+# Gated behind PAPER_REDIS_SYNC=1 so local dev (disk is durable there) never
+# fights the deployed book for last-write-wins on the same key.
+PAPER_STATE_KEY = os.getenv("PAPER_STATE_KEY", "nse-insights:paper")
+PAPER_REDIS_SYNC = _env_flag("PAPER_REDIS_SYNC", False)
+
+
+def _upstash_set(key: str, obj: Any) -> bool:
+    if not UPSTASH_URL or not UPSTASH_TOKEN:
+        return False
+    try:
+        data = json.dumps(obj).encode("utf-8")
+        req = request.Request(UPSTASH_URL + f"/set/{key}", data=data,
+                              headers={"Authorization": f"Bearer {UPSTASH_TOKEN}",
+                                       "Content-Type": "application/json"})
+        with request.urlopen(req, timeout=10) as resp:
+            return bool(json.loads(resp.read().decode("utf-8")).get("result"))
+    except Exception:
+        return False
+
+
+def _paper_redis_pull() -> bool:
+    """Boot: adopt the Redis book if it is newer than the disk file."""
+    try:
+        raw = _upstash(f"/get/{PAPER_STATE_KEY}")
+        payload = json.loads(raw) if isinstance(raw, str) else None
+        st = (payload or {}).get("state")
+        if not isinstance(st, dict) or not isinstance(st.get("config"), dict):
+            return False
+        remote_ts = float(payload.get("updated_at") or 0)
+        local_ts = 0.0
+        try:
+            if os.path.exists(PAPER_DISK_PATH):
+                with open(PAPER_DISK_PATH, "r", encoding="utf-8") as fh:
+                    local_ts = float((json.load(fh) or {}).get("updated_at") or 0)
+        except Exception:
+            local_ts = 0.0
+        if remote_ts <= local_ts:
+            return False
+        os.makedirs(os.path.dirname(PAPER_DISK_PATH), exist_ok=True)
+        tmp = PAPER_DISK_PATH + ".tmp"
+        stamped = dict(st)
+        stamped["updated_at"] = remote_ts
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(stamped, fh)
+        os.replace(tmp, PAPER_DISK_PATH)
+        return True
+    except Exception:
+        return False
+
+
 SNAPSHOT_KEY = os.getenv("SNAPSHOT_KEY", "nse-insights:last-snapshot")
 SNAPSHOT_TTL = 7 * 24 * 3600
 _snap_lock = threading.Lock()
@@ -1062,6 +1113,13 @@ class NSEStreamer:
         self.state.flow: dict[str, Any] = {"available": False, "top": [], "counts": {}, "at": None}
         self.state.stale = False
         try:
+            self.paper = None
+            if PAPER_REDIS_SYNC:
+                # Adopt the surviving Redis book before the engine loads disk.
+                try:
+                    _paper_redis_pull()
+                except Exception:
+                    pass
             self.paper = PaperEngine()
         except Exception:
             self.paper = None
@@ -1406,6 +1464,11 @@ class NSEStreamer:
         try:
             if self.paper is not None:
                 self.paper.maybe_step()
+                if PAPER_REDIS_SYNC and self.paper.consume_redis_dirty():
+                    try:
+                        _upstash_set(PAPER_STATE_KEY, self.paper.export_state())
+                    except Exception:
+                        pass
         except Exception:
             pass
 

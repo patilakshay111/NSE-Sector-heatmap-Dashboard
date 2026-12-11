@@ -96,6 +96,7 @@ class PaperEngine:
         self.state_path = state_path
         self.lock = threading.RLock()
         self.last_step = 0.0
+        self._redis_dirty = False  # set on entries/closes/config; app.py mirrors to Redis
         self._setups = []  # latest OB-context cards (in-memory only, rebuilt each step)
         self._load()
 
@@ -161,11 +162,13 @@ class PaperEngine:
             self.s["peak"] = self.s["cash"]
             self.s["max_dd"] = 0.0
             self.s["equity_curve"] = []
+            self.mark_redis_dirty()
         except Exception:
             pass
 
     def _save(self):
         try:
+            self.s["updated_at"] = time.time()
             os.makedirs(os.path.dirname(self.state_path), exist_ok=True)
             tmp = self.state_path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
@@ -173,6 +176,30 @@ class PaperEngine:
             os.replace(tmp, self.state_path)
         except Exception:
             pass
+
+    # ---------- Redis mirror (survives redeploys; disk remains the fallback) ----------
+    def mark_redis_dirty(self):
+        self._redis_dirty = True
+
+    def consume_redis_dirty(self):
+        dirty = self._redis_dirty
+        self._redis_dirty = False
+        return dirty
+
+    def export_state(self):
+        return {"v": 1, "updated_at": time.time(), "state": self.s}
+
+    def import_state(self, payload):
+        try:
+            st = (payload or {}).get("state")
+            if not isinstance(st, dict) or not isinstance(st.get("config"), dict):
+                return False
+            self.s.update({k: v for k, v in st.items() if k in self.s})
+            self._redis_dirty = False
+            self._save()
+            return True
+        except Exception:
+            return False
 
     # ---------- market data ----------
     def _fetch_snapshot(self):
@@ -216,6 +243,7 @@ class PaperEngine:
                 "ltp": c.get("ltp"),
                 "zone": plan.get("zoneText"),
                 "dist": dist,
+                "buildup": str(c.get("buildup") or "") or None,
                 "ob_status": ob.get("status"),
                 "ob_side": "BULL" if ob.get("bull") else ("BEAR" if ob.get("bull") is False else None),
                 "ob_str": ob.get("str"),
@@ -385,11 +413,15 @@ class PaperEngine:
         if risk_dist < entry * MIN_RISK_PCT:
             return None
         target = entry + (TP_R * risk_dist if direction == "LONG" else -TP_R * risk_dist)
+        buildup = str(row.get("bu") or "").upper().replace("_", " ").strip()
+        would_veto = (direction == "LONG" and buildup == "SHORT COVERING") or (
+            direction == "SHORT" and buildup == "LONG UNWINDING")
         return {
             "symbol": sym, "direction": direction, "entry": entry, "stop": stop,
             "target": target, "strength": float(strength), "agree": int(agree),
             "total": int(total), "vwap": float(vwap), "flow_cr": float(flow_cr),
             "sector": str(row.get("sec") or "OTHER"),
+            "buildup": buildup or None, "would_veto": would_veto,
         }
 
     def _open(self, cand, now):
@@ -428,10 +460,12 @@ class PaperEngine:
             "strength": _r2(cand["strength"]), "vwap": _r2(cand["vwap"]),
             "sector": cand["sector"], "opened_at": now.strftime("%H:%M"),
             "date": now.date().isoformat(),
+            "buildup": cand.get("buildup"), "would_veto": bool(cand.get("would_veto")),
             "ob_at_entry": self._ob_tag(
                 next((c for c in (self._setups or []) if c.get("symbol") == cand["symbol"]), None)),
             "ob_last": None,
         }
+        self.mark_redis_dirty()
         return True
 
     def _unreal(self, pos):
@@ -478,6 +512,8 @@ class PaperEngine:
             "agree": "%d/%d" % (pos.get("agree", 0), pos.get("total", 0)),
             "strength": pos.get("strength"),
             "ob": pos.get("ob_last") or pos.get("ob_at_entry"),
+            "buildup": pos.get("buildup"),
+            "would_veto": bool(pos.get("would_veto")),
         }
         trade["id"] = "PT%04d" % (len(self.s["closed"]) + 1)
         self.s["closed"].append(trade)
@@ -489,6 +525,7 @@ class PaperEngine:
             day["wins"] += 1
         day["realized"] = _r2(day["realized"] + pnl)
         self.s["realized_total"] = _r2(self.s["realized_total"] + pnl)
+        self.mark_redis_dirty()
 
     def _equity_now(self):
         return _r2(self.s["cash"] + sum(self._unreal(p) for p in self.s["open"].values()))
@@ -534,10 +571,16 @@ class PaperEngine:
                 "strength": pos.get("strength"), "sector": pos.get("sector"),
                 "opened_at": pos.get("opened_at"), "date": pos.get("date"),
                 "ob": pos.get("ob_last") or pos.get("ob_at_entry"),
+                "buildup": pos.get("buildup"),
+                "would_veto": bool(pos.get("would_veto")),
             })
         opens.sort(key=lambda o: o["unrealized"])
         daily = [{"date": d, **v} for d, v in sorted(self.s["daily"].items(), reverse=True)[:30]]
         curve = self.s["equity_curve"][-300:]
+        kept = [t for t in closed if not t.get("would_veto")]
+        avoided = [t for t in closed if t.get("would_veto")]
+        kept_net = _r2(sum(t.get("pnl", 0) for t in kept))
+        avoided_net = _r2(sum(t.get("pnl", 0) for t in avoided))
         return {
             "config": dict(self.s["config"]),
             "summary": self.summary(),
@@ -549,6 +592,12 @@ class PaperEngine:
             "closed_count": len(closed),
             "win_rate_pct": round(100.0 * wins / len(closed), 1) if closed else 0.0,
             "expectancy_rs": expectancy,
+            "veto": {
+                "kept_count": len(kept), "avoided_count": len(avoided),
+                "kept_net": kept_net, "avoided_net": avoided_net,
+                "net_if_filtered": kept_net,
+                "note": "Counterfactual only: entries were NOT filtered. kept_net = realized PnL excluding would-veto trades.",
+            },
             "costs": {
                 "brokerage_per_leg_rs": BROKERAGE_PER_ORDER,
                 "stt_sell_pct": STT_SELL * 100.0,
@@ -603,6 +652,7 @@ class PaperEngine:
             cfg["tp_r"] = min(max(cfg["tp_r"], 0.5), 5.0)
             cfg["slippage"] = min(max(cfg["slippage"], 0.0), 0.01)
             self._save()
+            self.mark_redis_dirty()
             return dict(cfg)
 
     def reset(self):
@@ -611,4 +661,5 @@ class PaperEngine:
             self.s = self._fresh()
             self.s["config"] = cfg
             self._save()
+            self.mark_redis_dirty()
             return self.summary()

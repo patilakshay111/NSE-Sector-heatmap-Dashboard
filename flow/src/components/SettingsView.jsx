@@ -196,7 +196,7 @@ export default function SettingsView() {
         <section className="card-section" id="fxSection" aria-labelledby="fxHeading">
           <div className="card-head">
             <h2 id="fxHeading">Display &amp; Ambient FX</h2>
-            <span id="fxStatusBadge" className="status-pill ok">FX Playing</span>
+            <span id="fxStatusBadge" className="status-pill warn">FX Paused</span>
           </div>
 
           <p id="fxHelpText" className="help-text">
@@ -204,9 +204,9 @@ export default function SettingsView() {
           </p>
 
           <div className="btn-row">
-            <button type="button" id="fxToggleBtn" className="btn-ui fx-toggle-btn is-on" role="switch" aria-checked="true" aria-label="Toggle ambient FX">
+            <button type="button" id="fxToggleBtn" className="btn-ui fx-toggle-btn is-paused" role="switch" aria-checked="false" aria-label="Toggle ambient FX">
               <span className="fx-switch-track" aria-hidden="true"><span className="fx-switch-thumb" /></span>
-              <span id="fxToggleLabel" className="fx-toggle-label">Play FX</span>
+              <span id="fxToggleLabel" className="fx-toggle-label">Pause FX</span>
             </button>
           </div>
           <div id="fxStatusMsg" className="form-status" role="status" aria-live="polite" />

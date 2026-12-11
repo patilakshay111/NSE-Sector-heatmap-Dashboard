@@ -100,13 +100,15 @@ function paperCurve(ec) {
 }
 function renderPaper(p) {
   const s = p.summary || {}, cfg = p.config || {};
+  const vt = p.veto || { kept_count: 0, avoided_count: 0, net_if_filtered: 0 };
   const note = $("paperNote");
-  if (note) note.textContent = `${s.note || ""} · max ${cfg.max_trades_day}/day · ${cfg.max_open} open · costs in every fill`;
+  if (note) note.textContent = `${s.note || ""} · max ${cfg.max_trades_day}/day · ${cfg.max_open} open · costs in every fill · veto would have skipped ${vt.avoided_count || 0}, kept ${vt.kept_count || 0}`;
   const kpi = $("paperKpis");
   if (kpi) kpi.innerHTML = [
     ["Equity", "₹" + inr(s.equity), cls(s.total_pnl)],
     ["Total P&L", (s.total_pnl >= 0 ? "+" : "") + "₹" + inr(s.total_pnl), cls(s.total_pnl)],
     ["Today P&L", (s.day_pnl >= 0 ? "+" : "") + "₹" + inr(s.day_pnl), cls(s.day_pnl)],
+    ["Net if filtered", (vt.net_if_filtered >= 0 ? "+" : "") + "₹" + inr(vt.net_if_filtered), cls(vt.net_if_filtered)],
     ["Max drawdown", (s.max_dd_pct || 0).toFixed(2) + "%", (s.max_dd_pct || 0) > 5 ? "down" : ""],
     ["Win rate", (p.win_rate_pct || 0).toFixed(1) + "%", ""],
     ["Expectancy/trade", "₹" + inr(p.expectancy_rs), cls(p.expectancy_rs)],
@@ -114,8 +116,8 @@ function renderPaper(p) {
   paperCurve(p.equity_curve);
   const sb = document.querySelector("#paperSetups tbody");
   if (sb) sb.innerHTML = (p.setups || []).length ? p.setups.map((t) =>
-    `<tr><td>${esc(t.symbol)}</td><td>${esc(t.side)} ${esc(t.agree ?? "")}/${esc(t.total ?? "")} · ${t.strength}</td><td>₹${inr(t.ltp)}</td><td>${esc(t.zone || "—")}</td><td>${t.dist === 0 ? "IN ZONE" : t.dist != null ? t.dist + "% away" : "—"}</td><td>${esc(t.ob_side || "—")}${t.ob_str ? ` ${t.ob_str}×` : ""}</td></tr>`).join("")
-    : `<tr><td colspan="6" class="muted">No OB context right now — needs a live session.</td></tr>`;
+    `<tr><td>${esc(t.symbol)}</td><td>${esc(t.side)} ${esc(t.agree ?? "")}/${esc(t.total ?? "")} · ${t.strength}</td><td>₹${inr(t.ltp)}</td><td class="muted">${esc(t.buildup || "—")}</td><td>${esc(t.zone || "—")}</td><td>${t.dist === 0 ? "IN ZONE" : t.dist != null ? t.dist + "% away" : "—"}</td><td>${esc(t.ob_side || "—")}${t.ob_str ? ` ${t.ob_str}×` : ""}</td></tr>`).join("")
+    : `<tr><td colspan="7" class="muted">No OB context right now — needs a live session.</td></tr>`;
   const sn = $("paperSetupN");
   if (sn) sn.textContent = `${(p.setups || []).length} zones`;
   const cn = $("paperClosedN");
@@ -126,16 +128,16 @@ function renderPaper(p) {
   if (on) on.textContent = `${(p.open || []).length} live`;
   const ob = document.querySelector("#paperOpen tbody");
   if (ob) ob.innerHTML = (p.open || []).length ? p.open.map((t) =>
-    `<tr><td>${esc(t.symbol)}</td><td class="${t.direction === "LONG" ? "up" : "down"}">${t.direction}</td><td>${t.qty}</td><td>₹${inr(t.entry)}</td><td>₹${inr(t.last)}</td><td>₹${inr(t.stop)}</td><td>₹${inr(t.target)}</td><td class="${cls(t.unrealized)}">${t.unrealized >= 0 ? "+" : ""}₹${inr(t.unrealized)}</td><td>${t.r_multiple}R</td><td>${esc(t.agree || "")} · ${t.strength}</td><td class="muted">${esc(t.ob || "—")}</td></tr>`).join("")
-    : `<tr><td colspan="11" class="muted">No open positions — engine scans 09:30–14:30 on live tape.</td></tr>`;
+    `<tr><td>${esc(t.symbol)}</td><td class="${t.direction === "LONG" ? "up" : "down"}">${t.direction}</td><td>${t.qty}</td><td>₹${inr(t.entry)}</td><td>₹${inr(t.last)}</td><td>₹${inr(t.stop)}</td><td>₹${inr(t.target)}</td><td class="${cls(t.unrealized)}">${t.unrealized >= 0 ? "+" : ""}₹${inr(t.unrealized)}</td><td>${t.r_multiple}R</td><td>${esc(t.agree || "")} · ${t.strength}</td><td class="muted">${esc(t.ob || "—")}</td><td class="muted">${t.would_veto ? "would skip" : "keep"}</td></tr>`).join("")
+    : `<tr><td colspan="12" class="muted">No open positions — engine scans 09:30–14:30 on live tape.</td></tr>`;
   const fo = $("foldOpen");
   if (fo && (p.open || []).length) {
     try { if (localStorage.getItem("paper-foldOpen") === null) fo.open = true; } catch { fo.open = true; }
   }
   const cb = document.querySelector("#paperClosed tbody");
   if (cb) cb.innerHTML = (p.closed || []).length ? p.closed.map((t) =>
-    `<tr><td>${esc(t.id)}</td><td>${esc(t.symbol)}</td><td class="${t.direction === "LONG" ? "up" : "down"}">${t.direction}</td><td>${t.qty}</td><td>₹${inr(t.entry)}</td><td>₹${inr(t.exit_price)}</td><td>${esc(t.exit)}</td><td class="${cls(t.pnl)}">${t.pnl >= 0 ? "+" : ""}₹${inr(t.pnl)}</td><td>₹${inr(t.fees)}</td><td class="muted">${esc(t.ob || "—")}</td><td>${esc(t.closed_at || "")}</td></tr>`).join("")
-    : `<tr><td colspan="11" class="muted">No closed trades yet.</td></tr>`;
+    `<tr><td>${esc(t.id)}</td><td>${esc(t.symbol)}</td><td class="${t.direction === "LONG" ? "up" : "down"}">${t.direction}</td><td>${t.qty}</td><td>₹${inr(t.entry)}</td><td>₹${inr(t.exit_price)}</td><td>${esc(t.exit)}</td><td class="${cls(t.pnl)}">${t.pnl >= 0 ? "+" : ""}₹${inr(t.pnl)}</td><td>₹${inr(t.fees)}</td><td class="muted">${esc(t.ob || "—")}</td><td class="muted">${t.would_veto ? "would skip" : "keep"}</td><td>${esc(t.closed_at || "")}</td></tr>`).join("")
+    : `<tr><td colspan="12" class="muted">No closed trades yet.</td></tr>`;
   const db = document.querySelector("#paperDaily tbody");
   if (db) db.innerHTML = (p.daily || []).length ? p.daily.map((d) =>
     `<tr><td>${esc(d.date)}</td><td>${d.trades}</td><td>${d.wins}</td><td class="${cls(d.realized)}">${d.realized >= 0 ? "+" : ""}₹${inr(d.realized)}</td></tr>`).join("")

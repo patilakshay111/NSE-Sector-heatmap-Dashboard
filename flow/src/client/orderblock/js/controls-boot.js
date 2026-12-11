@@ -397,7 +397,9 @@ function obControlsMount() {
     wakeFx(true);
   };
   let initPaused = FX && FX.userPaused;
-  try { initPaused = localStorage.getItem("ob_fx_paused") === "1"; } catch (e) {}
+  // Default OFF: ambient FX stays paused until the user explicitly enables it
+  // (stores "0"). Any browser that never chose still gets a calm terminal.
+  try { initPaused = localStorage.getItem("ob_fx_paused") !== "0"; } catch (e) { initPaused = true; }
   applyFxPaused(initPaused, false);
   window.addEventListener("storage", (e) => {
     if (e && e.key === "ob_fx_paused") {

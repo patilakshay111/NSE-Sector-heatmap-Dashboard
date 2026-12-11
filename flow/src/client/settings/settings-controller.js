@@ -370,9 +370,10 @@
 
     const readPaused = () => {
       try {
-        return localStorage.getItem('ob_fx_paused') === '1';
+        // Default OFF: only an explicit "0" (user enabled) plays FX.
+        return localStorage.getItem('ob_fx_paused') !== '0';
       } catch {
-        return false;
+        return true;
       }
     };
 

@@ -177,7 +177,7 @@
     <section class="card-section" id="fxSection" aria-labelledby="fxHeading">
       <div class="card-head">
         <h2 id="fxHeading">Display &amp; Ambient FX</h2>
-        <span id="fxStatusBadge" class="status-pill ok">FX Playing</span>
+        <span id="fxStatusBadge" class="status-pill warn">FX Paused</span>
       </div>
 
       <p id="fxHelpText" class="help-text">
@@ -185,9 +185,9 @@
       </p>
 
       <div class="btn-row">
-        <button type="button" id="fxToggleBtn" class="btn-ui fx-toggle-btn is-on" role="switch" aria-checked="true" aria-label="Toggle ambient FX">
+        <button type="button" id="fxToggleBtn" class="btn-ui fx-toggle-btn is-paused" role="switch" aria-checked="false" aria-label="Toggle ambient FX">
           <span class="fx-switch-track" aria-hidden="true"><span class="fx-switch-thumb"></span></span>
-          <span id="fxToggleLabel" class="fx-toggle-label">Play FX</span>
+          <span id="fxToggleLabel" class="fx-toggle-label">Pause FX</span>
         </button>
       </div>
       <div id="fxStatusMsg" class="form-status" role="status" aria-live="polite"></div>
