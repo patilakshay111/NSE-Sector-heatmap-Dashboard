@@ -34,10 +34,11 @@ fully — only the chat shows offline.
 
 ## Preview
 
-![Overview — regime, world markets, levels, flow](docs/previews/overview.jpg)
-![Flow — live order-flow terminal, 218 F&O stocks](docs/previews/flow.jpg)
-![Heatmap — flow tiles with pivots, zones, signals](docs/previews/heatmap.jpg)
-![Insights — breadth, performance map, AI briefings](docs/previews/insights.jpg)
+| Overview — regime, world markets, levels, flow | Flow — live order-flow terminal, 218 F&O stocks |
+|---|---|
+| ![Overview](docs/previews/overview.jpg) | ![Flow](docs/previews/flow.jpg) |
+| Heatmap — flow tiles with pivots, zones, signals | Insights — breadth, performance map, AI briefings |
+| ![Heatmap](docs/previews/heatmap.jpg) | ![Insights](docs/previews/insights.jpg) |
 
 ## API
 
